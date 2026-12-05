@@ -6,8 +6,10 @@ from datetime import timedelta
 import httpx
 import pytest
 
+from gatehouse.api import admission
 from gatehouse.api.errors import APIError
 from gatehouse.db.transactions import transaction
+from gatehouse.identity import auth
 from gatehouse.identity.auth import lock_login_email
 from gatehouse.identity.permissions import (
     OrderAction, OrgAction, require_event_visibility, require_order_access,
@@ -589,3 +591,125 @@ async def test_shared_permissions():
         with pytest.raises(APIError) as invisible:
             require_order_access(actor_id="outsider", buyer_id="buyer", tenant_role=None, action=action)
         assert invisible.value.status == 404
+
+
+@pytest.fixture
+async def auth_app():
+    app = create_app()
+    async with app.router.lifespan_context(app):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test", timeout=30) as client:
+            yield app, client, app.state.pool
+
+
+def assert_password_capacity_free(app):
+    work = app.state.passwords
+    assert work._admissions.available_tokens == auth.PASSWORD_ADMISSIONS
+    assert work._admissions.statistics().tasks_waiting == 0
+    assert work.login_slots.available_tokens == 8
+
+
+@requires_db
+async def test_fifty_concurrent_registrations_and_logins_queue_instead_of_rejecting(auth_app):
+    # A12 found 18 of 50 concurrent registrations and logins rejected with 503 (fail-fast admission).
+    app, client, pool = auth_app
+    addresses = [email() for _ in range(50)]
+    async with asyncio.timeout(60):
+        registered = await asyncio.gather(*(client.post("/api/auth/register", json={
+            "email": address, "password": PASSWORD, "name": "Concurrent User",
+        }) for address in addresses))
+    assert [response.status_code for response in registered] == [201] * 50, [r.text for r in registered]
+    assert len({response.json()["token"] for response in registered}) == 50
+    assert await query(pool, """
+        SELECT count(DISTINCT u.id), count(s.token_hash) FROM users u JOIN sessions s ON s.user_id = u.id
+        WHERE u.email = ANY(%s)
+    """, (addresses,)) == [(50, 50)]
+    assert_password_capacity_free(app)
+
+    async with asyncio.timeout(60):
+        logged_in = await asyncio.gather(*(client.post("/api/auth/login", json={
+            "email": address.upper(), "password": PASSWORD,
+        }) for address in addresses))
+    assert [response.status_code for response in logged_in] == [200] * 50, [r.text for r in logged_in]
+    assert [response.json()["user"]["email"] for response in logged_in] == addresses
+    tokens = [response.json()["token"] for response in logged_in]
+    for token in tokens[:3]:
+        me = await client.get("/api/me", headers={"Authorization": f"Bearer {token}"})
+        assert me.status_code == 200, me.text
+    assert await query(pool, """
+        SELECT count(s.token_hash) FROM users u JOIN sessions s ON s.user_id = u.id WHERE u.email = ANY(%s)
+    """, (addresses,)) == [(100,)]
+    assert await query(pool, "SELECT count(*) FROM login_failures WHERE email = ANY(%s)", (addresses,)) == [(0,)]
+    assert_password_capacity_free(app)
+
+
+@requires_db
+async def test_concurrent_conflicts_and_failed_logins_keep_contract_and_release_capacity(auth_app):
+    app, client, pool = auth_app
+    taken = email()
+    async with asyncio.timeout(60):
+        duplicates = await asyncio.gather(*(client.post("/api/auth/register", json={
+            "email": taken if i % 2 else taken.upper(), "password": PASSWORD, "name": "Duplicate",
+        }) for i in range(12)))
+    assert sorted(response.status_code for response in duplicates) == [201] + [409] * 11
+    for response in duplicates:
+        if response.status_code == 409:
+            assert_error(response, 409, "email_taken")
+    assert await query(pool, """
+        SELECT count(*) FROM users u JOIN sessions s ON s.user_id = u.id WHERE u.email = %s
+    """, (taken,)) == [(1,)]
+    assert_password_capacity_free(app)
+
+    async with asyncio.timeout(60):
+        failed = await asyncio.gather(*(client.post("/api/auth/login", json={
+            "email": taken, "password": "wrong-password",
+        }) for _ in range(15)))
+    statuses = sorted(response.status_code for response in failed)
+    assert statuses == [401] * 10 + [429] * 5
+    for response in failed:
+        assert_error(response, response.status_code, "unauthenticated" if response.status_code == 401 else "rate_limited")
+    assert_error(await client.post("/api/auth/login", json={"email": taken, "password": PASSWORD}), 429, "rate_limited")
+    assert await query(pool, "SELECT count(*) FROM login_failures WHERE email = %s", (taken,)) == [(11,)]
+    assert_password_capacity_free(app)
+
+
+@requires_db
+async def test_password_admission_is_bounded_and_released(auth_app, monkeypatch):
+    app, client, pool = auth_app
+    work = app.state.passwords
+    admissions = work._admissions
+    holders = [object() for _ in range(auth.PASSWORD_ADMISSIONS)]
+    for holder in holders:
+        admissions.acquire_on_behalf_of_nowait(holder)
+    try:
+        # A full queue rejects at once; a queued request gives up after the wait limit.
+        monkeypatch.setattr(auth, "PASSWORD_WAITING", 0)
+        address = email()
+        payload = {"email": address, "password": PASSWORD, "name": "Queued"}
+        assert_error(await client.post("/api/auth/register", json=payload), 503, "service_unavailable")
+        monkeypatch.setattr(auth, "PASSWORD_WAITING", 256)
+        monkeypatch.setattr(admission, "WAIT_SECONDS", 0.2)
+        assert_error(await client.post("/api/auth/register", json=payload), 503, "service_unavailable")
+        assert admissions.statistics().tasks_waiting == 0
+        assert admissions.available_tokens == 0
+        # A queued request proceeds as soon as a slot frees.
+        monkeypatch.setattr(admission, "WAIT_SECONDS", 10)
+        queued = asyncio.create_task(client.post("/api/auth/register", json=payload))
+        async with asyncio.timeout(5):
+            while admissions.statistics().tasks_waiting < 1:
+                await asyncio.sleep(0.01)
+        admissions.release_on_behalf_of(holders.pop())
+        assert (await queued).status_code == 201
+    finally:
+        for holder in holders:
+            admissions.release_on_behalf_of(holder)
+    assert await query(pool, "SELECT count(*) FROM users WHERE email = %s", (address,)) == [(1,)]
+
+    # A failure inside admitted work (here the hash itself) still returns the slot.
+    async def broken_hash(_password):
+        raise RuntimeError("synthetic hashing failure")
+
+    monkeypatch.setattr(work, "hash", broken_hash)
+    with pytest.raises(RuntimeError):
+        await auth.register(pool, work, auth.RegisterInput(email=email(), password=PASSWORD, name="Broken"))
+    assert_password_capacity_free(app)

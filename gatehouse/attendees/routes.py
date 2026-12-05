@@ -3,12 +3,13 @@
 from contextlib import aclosing
 from typing import Annotated
 
-from anyio import WouldBlock
 from fastapi import APIRouter, Request
+from psycopg import AsyncConnection
 from pydantic import Field
 from starlette.responses import JSONResponse, StreamingResponse
 from starlette.types import Receive, Scope, Send
 
+from gatehouse.api.admission import admitted
 from gatehouse.api.errors import APIError
 from gatehouse.api.input import StrictRequest, parse_json
 from gatehouse.api.multipart import upload_file
@@ -22,6 +23,8 @@ from gatehouse.identity.permissions import OrgAction
 from gatehouse.orders.models import public_ticket
 
 router = APIRouter(prefix="/api/orgs/{orgId}/events/{eventId}")
+# Streaming exports run two at a time per process (main.py); others queue briefly.
+EXPORT_WAITING = 32
 
 
 class CheckInInput(StrictRequest):
@@ -103,19 +106,19 @@ class AttendeeExport(StreamingResponse):
         self.actor_id = actor_id
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        # Keep authorization and cursor reads in one snapshot. Enter inside the ASGI
-        # response so the connection is returned even if the client disconnects.
+        # Refuse callers without access before they queue; a queued export holds no connection.
         async with read_snapshot(self.state.pool) as connection:
-            await require_event_access(connection, self.org_id, self.actor_id, OrgAction.EXPORT_CSV,
-                                       event_id=self.event_id)
-            slots = self.state.attendee_exports
-            try:
-                slots.acquire_nowait()
-            except WouldBlock:
-                raise APIError("service_unavailable", "Attendee exports are temporarily busy.") from None
-            try:
+            await self._authorize(connection)
+        async with admitted(self.state.attendee_exports, max_waiting=EXPORT_WAITING,
+                            busy="Attendee exports are temporarily busy."):
+            # Keep authorization and cursor reads in one snapshot. Enter inside the ASGI
+            # response so the connection is returned even if the client disconnects.
+            async with read_snapshot(self.state.pool) as connection:
+                await self._authorize(connection)
                 async with aclosing(service.export_csv(connection, self.event_id)) as rows:
                     self.body_iterator = rows
                     await super().__call__(scope, receive, send)
-            finally:
-                slots.release()
+
+    async def _authorize(self, connection: AsyncConnection) -> None:
+        await require_event_access(connection, self.org_id, self.actor_id, OrgAction.EXPORT_CSV,
+                                   event_id=self.event_id)

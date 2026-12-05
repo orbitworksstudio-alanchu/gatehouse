@@ -29,7 +29,9 @@ def make_pool(
         },
         min_size=min_size,
         max_size=max_size,
-        max_waiting=64,
+        # Queued requests hold no connection. 128 covers 100 clients (88 waiting on 12) without
+        # rejecting; the 2 s timeout still bounds each wait (A12.1, DECISIONS D20).
+        max_waiting=128,
         timeout=2,
         check=AsyncConnectionPool.check_connection,
         open=False,

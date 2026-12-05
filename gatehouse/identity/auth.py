@@ -3,18 +3,18 @@
 import hashlib
 import re
 import secrets
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from datetime import datetime
 
-from anyio import CapacityLimiter, WouldBlock, to_thread
+from anyio import CapacityLimiter, to_thread
 from cryptography.exceptions import InvalidKey
 from cryptography.hazmat.primitives.kdf.argon2 import Argon2id
 from fastapi import Request
 from psycopg import AsyncConnection
 from psycopg_pool import AsyncConnectionPool
 
+from gatehouse.api.admission import admitted
 from gatehouse.api.errors import APIError
 from gatehouse.db.transactions import require_transaction, transaction
 from gatehouse.identity.models import LoginInput, RegisterInput, public_user
@@ -22,6 +22,9 @@ from gatehouse.ids import new_id
 
 TOKEN_HEADER = re.compile(r"Bearer ([A-Za-z0-9_-]{43})", flags=re.IGNORECASE | re.ASCII)
 FAILURE_LIMIT = 10
+# Requests holding a password slot, and requests allowed to queue for one (bounded memory).
+PASSWORD_ADMISSIONS = 32
+PASSWORD_WAITING = 256
 
 
 def _hash_password(password: bytes) -> str:
@@ -41,23 +44,17 @@ def _verify_password(password: bytes, password_hash: str) -> bool:
 class PasswordWork:
     def __init__(self) -> None:
         self._workers = CapacityLimiter(2)
-        self._admissions = CapacityLimiter(32)
+        self._admissions = CapacityLimiter(PASSWORD_ADMISSIONS)
         self.login_slots = CapacityLimiter(8)
         self.dummy_hash = ""
 
     async def initialize(self) -> None:
         self.dummy_hash = await self.hash(secrets.token_urlsafe(32))
 
-    @asynccontextmanager
-    async def admit(self) -> AsyncIterator[None]:
-        try:
-            self._admissions.acquire_nowait()
-        except WouldBlock:
-            raise APIError("service_unavailable", "Authentication is temporarily busy.") from None
-        try:
-            yield
-        finally:
-            self._admissions.release()
+    def admit(self) -> AbstractAsyncContextManager[None]:
+        """Queue briefly for password work instead of rejecting ordinary bursts."""
+        return admitted(self._admissions, max_waiting=PASSWORD_WAITING,
+                        busy="Authentication is temporarily busy.")
 
     async def hash(self, password: str) -> str:
         return await to_thread.run_sync(_hash_password, password.encode("utf-8"), limiter=self._workers)

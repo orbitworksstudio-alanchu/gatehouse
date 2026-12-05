@@ -412,3 +412,65 @@ Claude Code (`claude-opus-5-5`) was the sole writer. The run started at `097c6f3
 **Performance.** No application code changed, so the A10 benchmark still applies and was not rerun.
 
 **Limitations.** Each per-assignment brief was taken as authoritative for its domain, without comparison against the full original document. Base-image findings remain as triaged above. The A09 security report was not written in A11. CSV exports return 503 when two exports are already streaming in the same API process.
+
+## A12.1 — Final corrections
+
+Claude Code (`claude-opus-5-5`) was the sole writer. The run started at `ef28f43`, which matched `origin/main` with a clean tree. It corrects the four A12 acceptance findings, following [D20](../DECISIONS.md#d20--bounded-waiting-instead-of-fail-fast-admission-a121). The A12 probe scripts are kept in the private record.
+
+### Changes
+
+- **C01, password admission.** Requests now wait for a slot instead of failing at once. Up to 256 may queue, for at most 10 s. Hashing parameters, the 2 hashing threads, the admission limit of 32 and the login rate-limit contract are unchanged.
+- **C02, CSV export.** Authorization is checked first, so a caller without access never waits. An authorized export then waits for one of the two streaming slots without holding a database connection. Up to 32 may queue, for at most 10 s. Once it has a slot, the export checks authorization again inside the snapshot it streams from. `test_csv_export_uses_the_authorization_snapshot` now pauses on that second check, so it still proves that authorization and rows come from one snapshot.
+- **C03, connection pool.** `max_waiting` was raised from 64 to 128. Pool size 12 and the 2 s timeout are unchanged. At 100 clients the old `503`s arrived within 0.34 s, far inside the 2 s timeout. The cause was queue overflow (up to 88 waiting requests), not slow queries.
+- **C04, documentation.** `README.md` now has a Known limitations section.
+
+### Probe at 50 and 100 clients
+
+The probe ran from the host against an isolated Compose project, `gatehouse-a121`. It derives from the A12 probe. Pool A is the corrected C01 and C02 code with `max_waiting` still at 64. Pool B adds `max_waiting` 128. Wall times are for the whole burst.
+
+| Workload | A12 (`ef28f43`) | Pool A | Pool B, run 1 | Pool B, run 2 |
+| --- | --- | --- | --- | --- |
+| 50 concurrent registrations | 32 × 201, 18 × 503 | 50 × 201, 1.73 s | 50 × 201, 2.73 s | 50 × 201, 1.78 s |
+| 50 concurrent valid logins | 32 × 200, 18 × 503 | 50 × 200, 2.38 s | 50 × 200, 3.10 s | 50 × 200, 1.91 s |
+| 20 concurrent duplicate registrations | — | 20 × 409 `email_taken` | same | same |
+| 15 concurrent failed logins on one email | — | 10 × 401, 5 × 429, then a correct password gets 429 | same | same |
+| 50 orders, 10 tickets | — | 10 × 201, 40 × 409 `sold_out` | same | same |
+| 100 orders, 10 tickets | 23 × 503 | 10 × 201, 66 × 409, 24 × 503 | 10 × 201, 90 × 409 | 10 × 201, 90 × 409 (p95 158 ms) |
+| 10 concurrent CSV exports | 3rd gets 503 | 10 × 200 | 10 × 200 | 10 × 200 |
+| 300 public list reads at 100 clients | 124 of 300 × 503 | 189 × 200, 111 × 503 | 300 × 200 | 300 × 200 (p95 191 ms) |
+| 300 public detail reads at 100 clients | — | 112 × 200, 188 × 503 | 300 × 200 | 300 × 200 (p95 84 ms) |
+
+In every run, remaining inventory was 0, exactly 10 distinct orders were created and nothing was oversold. Paying 5 orders produced a ledger summary of 5,000 gross cents. Every CSV export returned the header and 5 ticket rows. Pool B run 1 was slower across the board, including at 50 clients, where `max_waiting` has no effect. The host load average was about 10 during that run. Run 2 returned to Pool A's 50-client latencies, for example 82 ms p50 for orders against 92 ms.
+
+### Regression
+
+The full Compose suite passed 324 of 324 tests (321 before, plus 3 new; the Z04 test was rewritten in place), with 0 failures and 0 skips, in 261.62 s. A targeted run of the identity and attendee tests for concurrency, admission, CSV export, registration and login passed 20 of 20. In that run, the 50-registration and 50-login test took 2.67 s.
+
+New or changed tests:
+
+- `test_fifty_concurrent_registrations_and_logins_queue_instead_of_rejecting`: checks 50 users and 50 sessions in PostgreSQL, then 50 more sessions after the logins, with no failure rows.
+- `test_concurrent_conflicts_and_failed_logins_keep_contract_and_release_capacity`
+- `test_password_admission_is_bounded_and_released`: covers an immediate rejection when the queue is full, a rejection after the wait limit and admission as soon as a slot frees. It also checks that the slot is released after a hashing failure.
+- `test_csv_export_queue_follows_authorization_and_releases_slots`: the rewritten Z04 test. It checks that 401 and 404 come back before any queueing and that 3 queued exports complete. It also checks release after a timeout and after a failure during streaming.
+
+### Official benchmark
+
+The method follows [D19](../DECISIONS.md#d19--full-scale-benchmark-method-a10), run in the isolated project `gatehouse-bench` on the same Colima VM. Both runs built the same fixture: 1 organization, 251 users, 100 events (90 published, 5 cancelled, 5 draft), 200 ticket types, 5,200 orders, 11,715 tickets (5,000 complimentary) and 5,410 ledger entries (5,000 payments and 410 refunds). Each route had 2,000 timed requests from 50 clients. Run 2 is reported. Run 1 ran under the higher host load noted above.
+
+| Route | p50 | p95 | p99 | Throughput | Unexpected | Run 1 p95 | A10 p95 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Public event list | 44.50 ms | 198.59 ms | 296.92 ms | 736.3 req/s | 0 | 227.28 ms | 164.67 ms |
+| Public event detail | 39.60 ms | 151.70 ms | 225.41 ms | 932.8 req/s | 0 | 349.02 ms | 142.14 ms |
+| Order detail | 35.14 ms | 140.48 ms | 221.62 ms | 1,006.0 req/s | 0 | 167.76 ms | 116.78 ms |
+| Organization order list | 93.10 ms | 375.09 ms | 578.92 ms | 380.3 req/s | 0 | 405.97 ms | 354.59 ms |
+| Attendee list | 78.85 ms | 325.87 ms | 531.97 ms | 414.2 req/s | 0 | 374.57 ms | 321.16 ms |
+| Ledger | 86.42 ms | 350.21 ms | 542.13 ms | 406.1 req/s | 0 | 367.28 ms | 309.68 ms |
+| Order creation | 58.92 ms | 249.07 ms | 378.31 ms | 578.4 req/s | 0 | 287.36 ms | 277.63 ms |
+
+In both runs every p95 is below 500 ms. Across both runs, 28,000 timed requests produced 0 unexpected responses. After each run, every invariant check returned 0: inventory counters, payments, refunds against the ledger, over-refunds, refunded tickets not void, order and ticket status, live rows for cancelled events and duplicate ticket codes. The ledger API summary matched SQL: gross 21,435,000 cents in both runs, refunded 1,529,500 cents in run 2 and 1,536,000 in run 1. The seed randomizes refunds. At 50 clients none of the changed limits is reached by the benchmark routes, so the A10 differences reflect host load rather than the code change. This explanation was not isolated with a controlled A/B run.
+
+### Limitations
+
+- The probe ran from the macOS host through Colima port forwarding, so its latencies include that forwarding.
+- Results come from one arm64 VM shared with other host activity.
+- Under real overload, `503 service_unavailable` remains the bounded answer. That code is outside the spec's published error list.

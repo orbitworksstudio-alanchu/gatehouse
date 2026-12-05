@@ -39,7 +39,7 @@ docker compose -p gatehouse-bench --profile test run --rm --build --no-deps \
 docker compose -p gatehouse-bench --profile test down -v
 ```
 
-The fixture has one organization, 100 events (90 published, 5 cancelled after sales and 5 drafts), 5,200 orders, 11,715 tickets (5,000 complimentary) and 5,410 ledger entries. Each route gets 250 warm-up requests and 2,000 timed requests from 50 closed-loop clients, using default pagination. In the A10 run on a 4-vCPU arm64 Colima VM, every route's p95 was below the 500 ms requirement, the highest being 354.59 ms for the organization order list. There were no unexpected responses and no invariant violations. The [engineering log](docs/engineering-log.md#a10--full-scale-performance-and-correctness) has the full table and its limitations.
+The fixture has one organization, 100 events (90 published, 5 cancelled after sales and 5 drafts), 5,200 orders, 11,715 tickets (5,000 complimentary) and 5,410 ledger entries. Each route gets 250 warm-up requests and 2,000 timed requests from 50 closed-loop clients, using default pagination. In the A12.1 rerun on a 4-vCPU arm64 Colima VM, every route's p95 was below the 500 ms requirement, the highest being 375.09 ms for the organization order list. There were no unexpected responses and no invariant violations. The [engineering log](docs/engineering-log.md#a121--final-corrections) has the full table, and the [A10 section](docs/engineering-log.md#a10--full-scale-performance-and-correctness) describes the method and its limitations.
 
 ## Identity API
 
@@ -144,7 +144,7 @@ Check-in moves a valid ticket to `checked_in`, records the PostgreSQL UTC time i
 
 CSV imports accept up to 1,048,576 file bytes and 1,000 data rows following the exact header `email,name,ticket_type`. Names are preserved and emails use the same lowercase normalization as registration. Ticket-type names are exact and case-sensitive. A blank or invalid row or an unknown or ambiguous ticket type produces a row-numbered error. Repeated attendees can receive one ticket per valid row. Each complimentary ticket consumes a sold unit and has zero original price and a null order. Insufficient inventory yields `409 sold_out` before any import ticket is issued. Cancelled events reject import with `409 event_cancelled`.
 
-CSV export (at most two at a time per API process, otherwise `503 service_unavailable`) streams all event tickets with columns `ticket_id,email,name,ticket_type,status,checked_in_at`. Values that spreadsheet apps may interpret as formulas are prefixed with an apostrophe in the export. Stored names, email and ticket types retain their original values.
+CSV export streams all event tickets with columns `ticket_id,email,name,ticket_type,status,checked_in_at`. Values that spreadsheet apps may interpret as formulas are prefixed with an apostrophe in the export. Stored names, email and ticket types retain their original values. Each API process streams two exports at a time. Further authorized exports wait for a free slot without holding a database connection; see [Known limitations](#known-limitations).
 
 Covers are limited to 5,242,880 file bytes and stored in PostgreSQL. The server detects and decodes PNG or JPEG from the bytes, up to 25 million total decoded pixels across at most 100 frames. Each upload replaces the previous image atomically. An event has `cover_url: null` until its first upload. Public retrieval returns the detected image type and returns `404 not_found` for a draft, cancelled, missing, or coverless event. Imports and covers enforce their file limits and a separate 64 KiB allowance for multipart framing and fields.
 
@@ -211,3 +211,20 @@ Receivers should verify the signature over the exact bytes received and deduplic
 | `tests/` | Contract and PostgreSQL integration tests |
 
 Gatehouse is a modular monolith. The [engineering decisions](DECISIONS.md) describe shared authorization and PostgreSQL transaction conventions. The [requirements matrix](docs/REQUIREMENTS.md) connects each assignment to its implementation and checks. The [engineering log](docs/engineering-log.md) records observed acceptance results.
+
+## Known limitations
+
+- **Tested platform.** All measurements ran on one Apple M3 Pro host, inside a Colima Linux arm64 VM with 4 vCPUs and 5.8 GiB of memory. Client, API and PostgreSQL shared that VM. Linux amd64 images were built and tested only under emulation, early in the project. Performance on native amd64 or on the organizer's hardware has not been measured.
+- **Load beyond 50 clients.** The published requirement is 50 concurrent clients, and the [benchmark](#benchmark) measures exactly that. Probes at 100 concurrent clients completed registrations, logins, orders and public reads with no errors (see the [engineering log](docs/engineering-log.md#a121--final-corrections)). No capacity figure is claimed beyond that.
+- **Bounded request admission.** A single uvicorn process serves the API, and every limit below applies per process. Requests queue rather than fail, but each queue has a fixed length and a maximum wait. A request that cannot get a slot in time receives `503 service_unavailable`. That code is not in the published error list and appears only under overload or when the database is unreachable.
+
+  | Resource | Concurrent | Queue | Maximum wait |
+  | --- | ---: | ---: | ---: |
+  | Database connections | 12 | 128 | 2 s |
+  | Password hashing (registration and login) | 32 admitted, 2 hashing threads | 256 | 10 s |
+  | CSV export streams | 2 | 32 | 10 s |
+
+  On the test VM, a burst of 50 registrations or logins finished in about 2–3 s, because Argon2id hashing is deliberately expensive. A webhook registration whose DNS lookup fails also returns `503` and can be retried.
+- **Base images.** The pinned `python:3.12.16-slim-bookworm` and `postgres:16.16-alpine3.23` images carry known operating-system advisories. They were triaged and the pins kept; the [engineering log](docs/engineering-log.md#a11--final-functional-compliance) lists them with the reasoning. Moving to Debian 13 or Alpine 3.24 is a platform change and was deferred.
+- **Cold start.** Startup to a healthy API took about 3 s with prebuilt images. Fully cold registry downloads were never timed, and image builds were timed separately from startup.
+- **Long exports.** A CSV export holds one database connection and a read-only snapshot while it streams. It is therefore subject to the database's 10 s statement timeout and 15 s idle-in-transaction timeout, as well as the connection limits above.

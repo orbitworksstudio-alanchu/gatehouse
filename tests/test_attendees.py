@@ -9,9 +9,11 @@ import zlib
 from datetime import UTC, datetime
 from io import BytesIO, StringIO
 
+import httpx
 import pytest
 from PIL import Image
 
+from gatehouse.api import admission
 from gatehouse.attendees import routes as attendee_routes
 from gatehouse.attendees.service import CSV_BYTES
 from gatehouse.db.transactions import transaction
@@ -293,12 +295,17 @@ async def test_csv_export_uses_the_authorization_snapshot(shop, monkeypatch):
     authorized = asyncio.Event()
     resume = asyncio.Event()
     original = attendee_routes.require_event_access
+    checks = 0
 
     async def pause_export(connection, org_id, actor_id, action, **kwargs):
+        nonlocal checks
         result = await original(connection, org_id, actor_id, action, **kwargs)
         if action == attendee_routes.OrgAction.EXPORT_CSV:
-            authorized.set()
-            await resume.wait()
+            checks += 1
+            # Check 1 refuses outsiders before queueing; check 2 opens the streaming snapshot.
+            if checks == 2:
+                authorized.set()
+                await resume.wait()
         return result
 
     monkeypatch.setattr(attendee_routes, "require_event_access", pause_export)
@@ -317,41 +324,83 @@ async def test_csv_export_uses_the_authorization_snapshot(shop, monkeypatch):
     assert "later@example.test" in current.text
 
 
-async def test_csv_export_busy_limit_follows_authorization_and_releases_slots(shop, monkeypatch):
-    # Internal A09 resource bound (not a published rule): two streaming exports per API process.
+async def test_csv_export_queue_follows_authorization_and_releases_slots(shop, monkeypatch):
+    # Internal resource bound (not a published rule): two exports stream per API process and
+    # further authorized exports wait for a slot (A12.1) instead of failing at once.
     client, _, owner, _ = shop
     path, _, _ = await fixture_event(shop, {})
     outsider = await register(client)
     url = path + "/attendees.csv"
-    started, both_streaming, resume = [], asyncio.Event(), asyncio.Event()
-    original = attendee_routes.service.export_csv
+    header = "ticket_id,email,name,ticket_type,status,checked_in_at\r\n"
+    started, both_streaming, resume, limiters = [], asyncio.Event(), asyncio.Event(), []
+    original_export, original_admitted = attendee_routes.service.export_csv, attendee_routes.admitted
+
+    def recording_admitted(limiter, **kwargs):
+        limiters.append(limiter)
+        return original_admitted(limiter, **kwargs)
 
     async def held_export(connection, event_id):
         started.append(event_id)
         if len(started) == 2:
             both_streaming.set()
         await resume.wait()
-        async for chunk in original(connection, event_id):
+        async for chunk in original_export(connection, event_id):
             yield chunk
 
+    async def queued(count):
+        async with asyncio.timeout(5):
+            while limiters[0].statistics().tasks_waiting < count:
+                await asyncio.sleep(0.01)
+
+    monkeypatch.setattr(attendee_routes, "admitted", recording_admitted)
     monkeypatch.setattr(attendee_routes.service, "export_csv", held_export)
-    async with asyncio.timeout(10), asyncio.TaskGroup() as requests:
+    async with asyncio.timeout(15), asyncio.TaskGroup() as requests:
         streams = [requests.create_task(client.get(url, headers=headers(owner))) for _ in range(2)]
         await both_streaming.wait()
         try:
+            # Callers without access are refused immediately, never queued.
             assert_error(await client.get(url), 401, "unauthenticated")
             assert_error(await client.get(url, headers=headers(outsider)), 404, "not_found")
-            busy = await client.get(url, headers=headers(owner))
-            assert_error(busy, 503, "service_unavailable")
-            assert len(started) == 2
+            waiting = [requests.create_task(client.get(url, headers=headers(owner))) for _ in range(3)]
+            await queued(3)
+            assert len(started) == 2 and not any(task.done() for task in waiting)
         finally:
             resume.set()
-    header = "ticket_id,email,name,ticket_type,status,checked_in_at\r\n"
-    assert [(response.status_code, response.text) for response in (stream.result() for stream in streams)] == [
-        (200, header), (200, header),
-    ]
-    again = await asyncio.gather(*(client.get(url, headers=headers(owner)) for _ in range(2)))
-    assert [(response.status_code, response.text) for response in again] == [(200, header), (200, header)]
+    limiter = limiters[0]
+    results = [task.result() for task in streams + waiting]
+    assert [(response.status_code, response.text) for response in results] == [(200, header)] * 5
+    assert len(started) == 5
+    assert limiter.available_tokens == 2 and limiter.statistics().tasks_waiting == 0
+
+    # A queued export gives up after the bounded wait and releases its place in the queue.
+    resume.clear()
+    started.clear()
+    both_streaming.clear()
+    monkeypatch.setattr(admission, "WAIT_SECONDS", 0.3)
+    async with asyncio.timeout(15), asyncio.TaskGroup() as requests:
+        streams = [requests.create_task(client.get(url, headers=headers(owner))) for _ in range(2)]
+        await both_streaming.wait()
+        try:
+            assert_error(await client.get(url, headers=headers(owner)), 503, "service_unavailable")
+            assert limiter.statistics().tasks_waiting == 0
+        finally:
+            resume.set()
+    assert [(stream.result().status_code, stream.result().text) for stream in streams] == [(200, header)] * 2
+    assert limiter.available_tokens == 2
+
+    # An export that fails while streaming also returns its slot.
+    async def failing_export(connection, event_id):
+        raise RuntimeError("synthetic export failure")
+        yield  # pragma: no cover
+
+    monkeypatch.setattr(attendee_routes.service, "export_csv", failing_export)
+    for _ in range(3):
+        with pytest.raises(httpx.HTTPError):
+            await client.get(url, headers=headers(owner))
+    assert limiter.available_tokens == 2 and limiter.statistics().tasks_waiting == 0
+    monkeypatch.setattr(attendee_routes.service, "export_csv", original_export)
+    again = await asyncio.gather(*(client.get(url, headers=headers(owner)) for _ in range(4)))
+    assert [(response.status_code, response.text) for response in again] == [(200, header)] * 4
 
 
 async def test_cover_bytes_validation_replacement_and_visibility(shop):

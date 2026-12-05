@@ -145,6 +145,18 @@ The source is the founder's December 5 A11 assignment. The complete original Bui
 | Z01 | Endpoint inventory: 50 mandatory functional endpoints plus health | VERIFIED | Route decorators map one-to-one to the briefs: identity 11, events 9, orders 7, refunds, ledger and event cancellation 3, waitlist 3, attendees 4, covers 2, teams 7 and webhooks 4. Each has HTTP tests in the full suite. |
 | Z02 | Original specification domains (A02–A06, A08) | VERIFIED | Rows I01–I06, E01–E05, O01–O07, R01–X02, A06-01–A06-09 and W01–W11, all passing in the A11 full suite |
 | Z03 | Addendum A clauses: endpoints, definitions, rules 1–9, managing teams, events and teams, leads and constraints | VERIFIED | Rows T01–T08. Each clause was cross-checked against `tests/test_teams.py` and `tests/test_webhooks.py`. |
-| Z04 | Two-concurrent CSV export limit | VERIFIED, internal decision | Not a published rule. The A06 brief requires only reasonable export memory. A09 caps streaming exports at two per API process to protect the connection pool. `test_csv_export_busy_limit_follows_authorization_and_releases_slots` checks that 401 and 404 come before 503, that a third export gets `503 service_unavailable` and that slots are released afterwards. |
+| Z04 | Two-concurrent CSV export limit (superseded by C02 in A12.1) | VERIFIED at A11, internal decision | Not a published rule. The A06 brief requires only reasonable export memory. A09 caps streaming exports at two per API process to protect the connection pool. `test_csv_export_busy_limit_follows_authorization_and_releases_slots` checks that 401 and 404 come before 503, that a third export gets `503 service_unavailable` and that slots are released afterwards. |
 | Z05 | Upgrade lifecycle from A08 `6451860` to the A10.1 release candidate `097c6f3` | VERIFIED | The same volumes returned byte-identical session, ledger, webhook list, order, CSV and idempotent replay responses after the upgrade and again after restart. See the [engineering log](engineering-log.md#a11--final-functional-compliance). |
 | Z06 | Base-image advisories | Triaged, not changed | See the [engineering log](engineering-log.md#a11--final-functional-compliance) |
+
+## A12.1 — Final corrections
+
+The source is the founder's December 5 A12.1 assignment, which follows from the A12 acceptance findings. [D20](../DECISIONS.md#d20--bounded-waiting-instead-of-fail-fast-admission-a121) records the design.
+
+| ID | Finding | Correction | Evidence |
+| --- | --- | --- | --- |
+| C01 | 18 of 50 concurrent registrations and 18 of 50 concurrent logins got `503` | Password admission waits, with a bounded queue and timeout | `test_fifty_concurrent_registrations_and_logins_queue_instead_of_rejecting`, `test_concurrent_conflicts_and_failed_logins_keep_contract_and_release_capacity`, `test_password_admission_is_bounded_and_released` and the A12.1 load probe |
+| C02 | A third concurrent CSV export got an immediate `503` | Authorized exports wait for a slot without holding a database connection | `test_csv_export_queue_follows_authorization_and_releases_slots` (the updated Z04 test), `test_csv_export_uses_the_authorization_snapshot` and the A12.1 load probe |
+| C03 | At 100 clients, 23 of 100 orders and 124 of 300 public reads got `503` | Pool `max_waiting` raised from 64 to 128. Pool size and timeout unchanged | A12.1 load probe before and after the change, plus the repeated official benchmark |
+| C04 | `README.md` had no known-limitations section (submission item 3) | Section added | [README](../README.md#known-limitations) |
+
