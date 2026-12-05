@@ -1,0 +1,11 @@
+# Kickoff quickstart
+
+Open this repository root on the competition MacBook. Before reveal, confirm the date and remaining usage, sign in through normal CLI flows if needed, and start Docker locally. With the prepared Colima profile, use `colima start hh001` if stopped, then run `docker info` and `docker compose version`. Confirm organizer answers about multiple AI sessions, logs, official spec publication and any remote assistance. Run the event locally.
+
+1. At approximately **10:45 AM EST on December 5**, save an exact copy of the revealed specification and its source/time in an ignored path, for example `.hh-local/spec-original.md`. If organizer-approved for publication, keep the original in the repository at an agreed path. Keep event updates as distinct timestamped snapshots.
+2. Open a fresh competition CLI session at this root. Use `codex --disable hooks --sandbox workspace-write --ask-for-approval on-request` or `claude --setting-sources project --strict-mcp-config --permission-mode manual`. If Claude asks to allow external instruction imports, choose No. Select an available model and inspect the actual route. Use only competition material.
+3. Paste the kickoff prompt from [PROMPTS.md](PROMPTS.md). Ask for the requirement matrix, material questions and first workflow. Use [SKILLS-INDEX.md](SKILLS-INDEX.md) as needed.
+4. Have the sole writer build that workflow with a test and native container startup. Checkpoint the first verified revision, then iterate mandatory requirements. Open any approved reviewer session at the repository root with no writer role. For Codex use `--sandbox read-only --ask-for-approval never`. For Claude use `--permission-mode plan --disallowedTools Bash,Edit,Write` with the project-only and strict MCP options above. Confirm the actual permission mode in the client.
+5. Export every competition session to ignored storage before replacing or closing it. Follow [LOGGING.md](LOGGING.md), especially when switching agents or compacting. For release, use [SUBMISSION-CHECKLIST.md](SUBMISSION-CHECKLIST.md).
+
+The internal submission target is **6:30 PM EST**, thirty minutes ahead of the **7:00 PM EST** event close. Use the actual announced reveal and event instructions if they differ.

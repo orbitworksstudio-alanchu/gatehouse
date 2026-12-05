@@ -1,0 +1,9 @@
+[project]
+name = "gatehouse"
+version = "0.1.0"
+requires-python = ">=3.12,<3.13"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra -p no:cacheprovider"
+markers = ["database: requires the isolated Gatehouse PostgreSQL service"]

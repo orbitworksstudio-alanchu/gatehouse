@@ -1,0 +1,13 @@
+**
+!Dockerfile
+!requirements.lock
+!requirements-test.lock
+!pyproject.toml
+!gatehouse/
+!gatehouse/**
+!docker/
+!docker/**
+!tests/
+!tests/**
+**/__pycache__/
+**/*.pyc

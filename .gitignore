@@ -1,0 +1,14 @@
+.DS_Store
+/.hh-local/
+/READY.md
+/.claude/settings.local.json
+/.codex/config.local.toml
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/

@@ -1,0 +1,83 @@
+x-app-env: &app-env
+  DB_HOST: db
+  DB_NAME: gatehouse
+  DB_USER: gatehouse_app
+  DB_PASSWORD_FILE: /run/gatehouse/app-password
+  CURSOR_KEY_FILE: /run/gatehouse/cursor-key
+  ORDER_HOLD_SECONDS: "600"
+  WEBHOOK_RETRY_BASE_SECONDS: "2"
+  WEBHOOK_ALLOWED_HOSTS: ""
+
+services:
+  credentials:
+    build:
+      context: .
+      target: bootstrap
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+    volumes:
+      - credentials:/run/gatehouse
+
+  db:
+    build:
+      context: .
+      target: database
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_DB: gatehouse
+      POSTGRES_PASSWORD_FILE: /run/gatehouse/postgres-password
+      POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256 --auth-local=peer"
+    volumes:
+      - db-data:/var/lib/postgresql/data
+      - credentials:/run/gatehouse:ro
+    depends_on:
+      credentials:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "pg_isready", "-q", "-h", "127.0.0.1", "-U", "gatehouse_app", "-d", "gatehouse"]
+      interval: 1s
+      timeout: 2s
+      retries: 40
+    restart: unless-stopped
+
+  api:
+    build:
+      context: .
+      target: app
+    environment: *app-env
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - credentials:/run/gatehouse:ro
+    depends_on:
+      credentials:
+        condition: service_completed_successfully
+      db:
+        condition: service_healthy
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8080/api/health', timeout=2).close()"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
+  tests:
+    profiles: ["test"]
+    build:
+      context: .
+      target: tests
+    environment:
+      <<: *app-env
+      GATEHOUSE_DB_TESTS: "1"
+    volumes:
+      - credentials:/run/gatehouse:ro
+    depends_on:
+      db:
+        condition: service_healthy
+
+volumes:
+  credentials:
+  db-data:

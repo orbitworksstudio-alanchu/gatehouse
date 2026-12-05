@@ -1,0 +1,18 @@
+# A01 requirement traceability
+
+Source is the founder's December 5, 2026 A01 Foundation brief. The native record is private. The official full build specification and mandatory addendum are separate inputs for later assignments.
+
+| ID | Brief | Observable acceptance | Implementation and evidence |
+| --- | --- | --- | --- |
+| F01 | §§3, 11 | Fresh `main`, first commit after 10:45 EST, baseline untouched, all skill links resolve, private push when authenticated | Git root record, tracked tree scan, baseline and link checks, remote visibility check |
+| F02 | §§4–5 | Root `docker compose up` reaches ready health within 60 seconds without setup | `Dockerfile`, `docker-compose.yml`, clean-clone timed probe |
+| F03 | §5 | Ready response is exactly `{"status":"ok"}`; DB outage makes readiness fail and recovery restores it | `gatehouse/main.py`, external HTTP probes and `test_actual_health` |
+| F04 | §5 | Restart preserves a committed marker and volume removal resets data | Named volumes and external PostgreSQL marker checks |
+| F05 | §§4–5, 8 | Bounded PostgreSQL pool, pinned portable images and dependencies, secure bootstrap, required environment defaults | Compose config, manifests, lockfiles, `test_runtime_database_role_is_not_a_superuser_or_public_schema_owner` |
+| F06 | §§5–6 | Opaque random IDs, UTC timestamps, JSON errors and precedence-safe validation | `gatehouse/ids.py`, `gatehouse/api/`, `tests/test_api.py` |
+| F07 | §6 | Limits default to 50, cap at 100, reject below 1. Oldest-first stable boundary and tenant/filter-bound cursors | `pagination.py`, `tests/test_pagination.py`, SQL convention in D02 |
+| F08 | §7 | Repeatable migrations, rollback of failed writes and event-scoped concurrency | `gatehouse/db/`, `tests/test_database.py`, D03 |
+| F09 | §§7–8 | Outbox append commits or rolls back with caller business mutation | First SQL migration, `outbox.py`, database commit and rollback test |
+| F10 | §§8–9, 12 | Scope limited to foundation, proportionate docs, native evidence preserved privately | README, HARNESS, DECISIONS, roles, engineering log and private session index |
+
+The acceptance revision and measured results are in [engineering-log.md](engineering-log.md). Domain-specific money, access and oversell behavior will be verified when those domains exist.
