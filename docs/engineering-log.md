@@ -197,7 +197,7 @@ Races A–I hold the real organization row lock until every competing HTTP reque
 - H: event movement and team reparenting raced lead refunds and child-team creation. Outcomes matched lock order, a later retry was 404 and finance reconciled.
 - I: ten buyers paid on a team event and 40 overlapping scans by a team member produced 20 check-ins and 20 `already_checked_in`, with 20 sold units and no holds.
 
-The team suite passed 22 of 22 in three consecutive runs. The full suite passed 213 of 213 (193 inherited and 20 new) before the reparenting race was added. The only inherited test change adds `team_id: null` to an exact event-shape assertion, as Addendum A requires.
+The team suite passed 22 of 22 in three consecutive runs. In the working tree, the full suite passed 213 of 213 (193 inherited and 20 new) before the final reparenting race was added. A clean clone of `4e4bf1c9896efbdee6ad9a33a61ca67b4cb87718` passed 215 of 215 (193 inherited and 22 new) in 162.62 s. The only inherited test change adds `team_id: null` to an exact event-shape assertion, as Addendum A requires.
 
 During development, one membership test assertion was wrong: it removed a membership that an earlier corrected step never created. The fixture was fixed. No application defect was observed in the new tests.
 
@@ -214,3 +214,18 @@ The probe ran through TCP against `api:8080` in the local Colima arm64 VM. Each 
 | Attendees, lead | 4.35 ms | 107.09 ms | 150 | 0 |
 
 The first probe ran immediately after the bulk SQL seed, before PostgreSQL had analyzed the new rows. The restricted order list measured 34.01 ms serial and 1,386.64 ms at 50 clients. The same query later executed in 0.29 ms (`EXPLAIN ANALYZE`, nested loop over `orders_org_page` with memoized event lookups) and about 4 ms over HTTP. The table above was rerun after explicit `ANALYZE`. Scope resolution is one recursive query per request, and every list filters in SQL before `LIMIT`. These are local preliminary results, not official benchmark compliance.
+
+### Runtime, migration and security
+
+A clean clone checked out at A06 `fd7c208` started with Compose and ran its own 193-test suite to populate PostgreSQL. The snapshot had 537 users, 254 organizations, 373 memberships, 132 events, 143 orders, 1,341 tickets, 74 ledger rows totaling 66,230 cents, 36 refunds, 32 waitlist entries, 2 covers, 148 idempotency records and 126 outbox rows. The same clone then checked out `4e4bf1c` and ran `docker compose up -d --build` on the existing volumes. The schema advanced from version 6 to version 7. Every count was unchanged, and content fingerprints for users, memberships, orders, tickets, ledger rows, refunds, waitlists, cover bytes, idempotency records and outbox rows were identical. All 132 existing events had a null `team_id`.
+
+A fresh clone of `4e4bf1c` built images in advance and ran exact `docker compose up`. On empty volumes it returned HTTP 200 with `{"status":"ok"}` on port 8080 in 3.128 s. An HTTP smoke exercised all seven team endpoints, including a lead-created child, lead membership management, `team_not_empty` and `team_cycle`. A full restart of the API and database preserved teams, memberships, roles and event team assignments. The project-scoped `down -v` removed only that project's two volumes. Exact startup then reached health in 3.319 s with schema version 7 and zero users, teams, memberships or events. All isolated projects (`gatehouse-a07`, `gh-a07-upg`, `gh-a07-fresh`) were removed with their volumes.
+
+Gitleaks found nothing in the staged A07 patch. A07 added no dependencies, and `pip-audit` was unavailable locally, so the dependency audit was not rerun. The security review covered SQL parameterization, including the constant ledger filter fragment, 16 KiB team body limits and authorization before body decoding. It also covered allowlisted user fields in team member listings, tenant-scoped team, parent and assignment lookups backed by composite foreign keys, and authorization checks repeated under the organization lock for every privilege-sensitive write.
+
+**Known limitations and deferrals.**
+
+- Team-scoped webhooks are not implemented. Lead webhook creation, listing and deletion, and event-time recipient eligibility, belong to A08 under [D17](../DECISIONS.md#d17--a08-webhook-authorization-interface). Addendum A compliance stays incomplete until A08 is accepted.
+- Ledger and list visibility use each event's current team. Historical rows are not moved.
+- Every team and membership write takes the organization row lock, so these writes serialize with other authorization-dependent writes in the same organization, as A05 refunds and A06 check-ins already do.
+- Team names are not unique within a parent. The addendum defines no uniqueness rule.
