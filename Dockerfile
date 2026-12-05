@@ -10,6 +10,7 @@ COPY requirements.lock .
 RUN pip install --no-cache-dir --only-binary=:all: --require-hashes -r requirements.lock
 RUN groupadd --gid 10001 gatehouse && useradd --uid 10001 --gid gatehouse --no-create-home gatehouse
 COPY gatehouse ./gatehouse
+RUN chmod -R a+rX ./gatehouse
 USER 10001:10001
 EXPOSE 8080
 CMD ["python", "-m", "uvicorn", "gatehouse.main:app", "--host", "0.0.0.0", "--port", "8080", "--no-proxy-headers", "--no-server-header"]
@@ -20,8 +21,10 @@ COPY requirements-test.lock .
 RUN pip install --no-cache-dir --only-binary=:all: --require-hashes -r requirements.lock -r requirements-test.lock
 COPY pyproject.toml .
 COPY tests ./tests
+RUN chmod a+r pyproject.toml && chmod -R a+rX ./tests
 USER 10001:10001
 CMD ["python", "-m", "pytest"]
 
 FROM postgres:16.16-alpine3.23@sha256:9cd3f3bf488bc5b8baa92709d87b7dfd903e6f479bddc87052ffc34adcedfa06 AS database
 COPY docker/init_app_role.sh /docker-entrypoint-initdb.d/10-gatehouse-app-role.sh
+RUN chmod 0755 /docker-entrypoint-initdb.d/10-gatehouse-app-role.sh
