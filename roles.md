@@ -42,5 +42,7 @@ PostgreSQL has a bootstrap administrator and an application role restricted to t
 | Role | Responsibility |
 | --- | --- |
 | Founder | Controls assignment scope, competition interpretations, acceptance and publication |
-| Assigned writer (Codex for A01–A04, A06 and A13, Claude Code for A05, A07 and A08) | Implements the authorized assignment, verifies the candidate and preserves evidence |
-| Independent reviewer, when assigned | Reviews a pinned candidate and its evidence within the granted scope |
+| Codex writer | A01–A04, A06 and A13 implementation. A16 release integration, final correction, runtime acceptance and publication verification. |
+| Claude Code writer | A05 finance, A07 teams, A08 webhooks, A10 performance verification, A11 functional review and A12.1 corrections. A10.1 preserved and committed the interrupted A09 changes. |
+| Independent review | A12 assessed the pre-Addendum B candidate and reported findings addressed in A12.1. |
+| Claude Code independent preparation | A14 and A14.1 prepared black-box acceptance and the financial oracle. A15 prepared architecture, judge documentation and release materials. The preparation packages stayed outside the application checkout. |

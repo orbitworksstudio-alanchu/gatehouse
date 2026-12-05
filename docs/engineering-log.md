@@ -507,3 +507,35 @@ The final benchmark ran the published 50-client workload on `181d01e` after the 
 | Attendee list | 336.10 | 0 |
 | Ledger | 333.82 | 0 |
 | Order creation | 381.18 | 0 |
+
+## A16 — Final release verification
+
+Codex (`gpt-6.2-sol`, extra-high reasoning effort in session metadata) took over from `8881ea5`, which changed only documentation after the tested A13 application snapshot `181d01e`. The A13 logs were verified against their evidence hashes and the source revision was retained locally. The final application commit is `b697a82cf961d0c938c111218bc62557e4271f45`.
+
+**Scope.** All 43 original endpoints, seven Addendum A endpoints and six Addendum B endpoints matched the registered API methods and paths. The reconciliation used the three organizer documents. The regression suite and independent tests exercised the implementation, including changes to existing routes and response fields.
+
+**H1.** Independent case P01 reproduced `409 sold_out` on `181d01e` for an order with an unknown promo code. The correction checks promo validity before 409 conflicts under the existing event lock. Redemption conflicts and inventory acquisition retain their transaction boundary. P01 and a focused regression passed on the corrected candidate. The regression also covers closed sales and an idempotency-key conflict with invalid input. The full Compose suite passed 343 of 343 tests in 262.81 seconds, with zero failures or skips.
+
+**Independent test corrections.** The first quick and complete runs passed 29 of 32 and 72 of 75 cases. B01-08 and B01-09 failed in fixture setup because `TEN` was shorter than the four-character promo minimum. B03-15 received a valid CSV response but looked up the media-type header in a case-sensitive dictionary. The fixtures now use a valid promo string and retain Python's case-insensitive HTTP header lookup. The original money, status and CSV checks are intact. With those corrections, quick mode passed **32 of 32** in 8.7 seconds and complete mode passed **75 of 75** in 34.7 seconds, with zero failures, interpretation mismatches or skips. The complete run used a local receiver and verified the signed transfer body and absence of ticket codes.
+
+**Independent oracle.** All 13 examples passed. The suite compares its own integer-cent arithmetic with the API, including percent floor and capped amount discounts, per-ticket half-up tax, immutable snapshots, zero-value complimentary tickets, retained fees, returned tax and team-scoped ledger totals. The end-to-end lifecycle exercises payment, transfer, ordinary refund, waitlist promotion and event cancellation. See [the runnable suite](../acceptance/README.md) and [D21–D24](../DECISIONS.md#d21--addendum-b-pricing-and-refund-history).
+
+**Deployment.** A pinned clean clone reached HTTP 200 with `{"status":"ok"}` at `localhost:8080` in 9.571 seconds with cached base images using exact `docker compose up`. The smoke verified all six Addendum B endpoints. A restart preserved the transferred ticket, sold seat, promo use and ledger. The volume reset installed all 12 migrations with zero users, orders, tickets and ledger entries.
+
+**Concurrent correctness.** The regression reproduced four successful reservations for a four-use promo among 50 buyers, one reservation in the 20-request same-user race, and one complete order among 50 overlapping seat requests. The independent suite additionally verified 10 successful acquisitions for 10 units across 30 buyers, one order from 10 same-key calls, one payment from six simultaneous calls, and FIFO promotion ahead of racing buyers. Regression and independent races covered double check-in, transfer versus check-in and refund, concurrent transfers, seat release and refund accounting. The combined regression ledger reconciled 1,562 cents gross, 1,548 cents refunded and 14 cents retained fees.
+
+**Scoring workload.** The clean clone of `b697a82cf961d0c938c111218bc62557e4271f45` ran 50 closed-loop clients with default list limits, 250 warm-ups and 2,000 timed requests per route. The API generated a fixture with one organization, 100 events, 11,715 tickets and 5,410 ledger entries. Docker Engine 29.5.2 and Compose 5.8.1 ran on a Colima Linux arm64 VM with 4 vCPUs and 5.8 GiB RAM on an Apple M3 Pro. Client, one uvicorn process and PostgreSQL 16.16 shared that VM.
+
+| Route | p95 (ms) | Timed requests | Unexpected |
+| --- | ---: | ---: | ---: |
+| Public event list | 328.88 | 2,000 | 0 |
+| Public event detail | 126.95 | 2,000 | 0 |
+| Order detail | 172.07 | 2,000 | 0 |
+| Organization order list | 376.06 | 2,000 | 0 |
+| Attendee list | 354.08 | 2,000 | 0 |
+| Ledger | 357.01 | 2,000 | 0 |
+| Order creation | 358.70 | 2,000 | 0 |
+
+All 14,000 timed requests returned expected statuses. Persisted inventory, seat, order, payment, refund and ticket checks found zero violations. The five-field ledger API summary matched the independent SQL aggregation. In cents, gross was 21,435,000, refunded was 1,562,000, net was 19,873,000, fees were 0 and tax was 0. The scoring fixture uses general-admission orders without promos and zero fees and tax. The independent suite and Addendum B regression cases cover nonzero pricing and reserved seats.
+
+**Upgrade.** The isolated upgrade applied migrations 0009–0012 to a populated `ee5a788` database. Paid and free order-create replays and the refund replay were byte-identical before and after the upgrade and after restart. Original ledger rows and totals were preserved, and a historical valid ticket transferred with its original price.

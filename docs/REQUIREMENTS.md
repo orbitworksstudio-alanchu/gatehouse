@@ -1,4 +1,4 @@
-# A01 requirement traceability
+# Gatehouse requirement traceability
 
 Source is the founder's December 5, 2026 A01 Foundation brief. The native record is private. The official full build specification and mandatory addendum are separate inputs for later assignments.
 
@@ -28,7 +28,7 @@ The supplied A02 assignment governs the routes and rules below. The exact brief 
 | I03 | §§5, 7 | Create and list tenant organizations, enroll owners atomically, validate slugs and limit member management to owners. | `test_org_membership_workflow_and_visibility`, slug and concurrency tests |
 | I04 | §7 | One membership per account per organization, one or more surviving owners and fresh authorization under contention. | `test_concurrent_duplicate_member_creation` and three `test_concurrent_owner_mutations` scenarios with PostgreSQL lock barriers and persisted role assertions |
 | I05 | §§4, 8–10 | Scope cursors to a caller, tenant and list type. Apply 401, 404, 403, 400, then 409 precedence. Share event, order and tenant permission rules. | `test_bound_keyset_pagination`, `test_error_precedence_and_malformed_inputs`, `test_shared_permissions` |
-| I06 | §§11–12 | Pass A01 and A02 tests. Verify all eleven endpoints on port 8080, fresh bootstrap and A01 upgrade, restart durability and isolated volume reset. | [Engineering log](engineering-log.md#a02--identity-and-tenancy) and private Docker evidence |
+| I06 | §§11–12 | Pass A01 and A02 tests. Verify all eleven endpoints on port 8080, fresh bootstrap and A01 upgrade, restart durability and isolated volume reset. | [Engineering log](engineering-log.md#2026-12-05--a02-identity-and-tenancy) and private Docker evidence |
 
 ## A03 — Events and inventory
 
@@ -40,7 +40,7 @@ The supplied A03 assignment governs the routes and rules below. The exact brief 
 | E02 | §7 | IANA validation, DST gap rejection, earliest fold, UTC `Z`, complete and partial interval validation | `test_event_validation`, `test_partial_event_and_timezone_reinterpretation`, lifecycle test, D07 |
 | E03 | §§8–9 | Strict ticket limits, partial updates, sales boundaries, current remaining, quantity constraint and overlapping mutations | `test_ticket_boundaries_and_partial_update`, `test_ticket_validation`, `test_sales_window_edges`, `test_inventory_guard_and_overlapping_hold`, `test_concurrent_ticket_type_patches_preserve_other_fields`, D08 |
 | E04 | §§4, 10–12 | JSON errors, visibility and validation precedence, nested tenant scope, current role after lock contention, stable and scoped opaque cursors | `test_precedence_and_malformed_input`, lifecycle test, `test_stale_membership_is_rechecked_after_writer_waits`, `test_pagination_scope_tamper_ties_and_limits`, shared A01/A02 tests |
-| E05 | §§11, 13 | Preserved A02 data on upgrade, new schema on fresh Compose, HTTP health, restart durability, bounded public discovery probe | [Engineering log](engineering-log.md#a03--events-and-inventory) |
+| E05 | §§11, 13 | Preserved A02 data on upgrade, new schema on fresh Compose, HTTP health, restart durability, bounded public discovery probe | [Engineering log](engineering-log.md#2026-12-05--a03-events-and-inventory) |
 | E06 | §§5–6, 9, 14 | Shared locks, inventory and sales interfaces are available. Orders, coordinated cancellation, refunds, expiry, waitlist promotion and cover storage have downstream acceptance tests. | `events/store.py`, D08, D09. Downstream acceptance deferred. |
 
 ## A04 — Transaction engine
@@ -162,7 +162,7 @@ The source is the founder's December 5 A12.1 assignment, which follows from the 
 
 ## A13 — Addendum B
 
-The operative source is the December 5 A13 assignment, preserved privately. The 50 pre-B endpoints remain in scope. Addendum B adds six endpoints, for 56 functional routes plus health.
+The organizer's December 5 Addendum B is the source for promo codes, fees and tax, reserved seats and transfers. The A13 assignment supplied integration criteria. The 50 pre-B endpoints remain in scope. Addendum B adds six endpoints, for 56 functional routes plus health.
 
 | ID | Brief | Observable acceptance | Implementation and evidence |
 | --- | --- | --- | --- |
@@ -175,3 +175,15 @@ The operative source is the December 5 A13 assignment, preserved privately. The 
 | B04.1 | §8 | Current holder reads and transfers. Enforce transfer limit and ticket/event state. Rotate the code, preserve financials and hide the new code from the former holder. | `orders/tickets.py`, transfer claim and closed-event tests, combined lifecycle, D23 |
 | B04.2 | §8 | Verify check-in and refund race outcomes, one winner for concurrent transfers and one logical team-scoped webhook event. | Ordered PostgreSQL lock-barrier tests and `test_transfer_webhook_delivers_once_and_uses_led_event_scope` |
 | B05 | §§11–14 | Verify full TCP/PostgreSQL regression, 50-client official benchmark, clean Docker startup, upgrade and persistence. | [Engineering log](engineering-log.md#a13--addendum-b) |
+
+## A16 — Final release acceptance
+
+The release crosswalk compared the application route inventory with the actual organizer documents `Build spec.md`, `Addendum A - Teams.md` and `Addendum B - Promo codes, transfers, seats and fees.md`. All 43 base routes, seven team routes and six Addendum B routes matched by verb and path. Health was verified separately on the clean-clone Compose deployment.
+
+| Acceptance area | Final verification |
+| --- | --- |
+| Retained original and team contracts | Compose regression by domain, including shared errors, UTC serialization, pagination, visibility, conditional writes and team-scoped event operations. [Tests](../tests) |
+| Error precedence for orders | H1 was reproduced on A13 and corrected for invalid promos, including under competing inventory, sales and idempotency conflicts. The focused regression and independent P01 exercise the published 400-before-409 rule. |
+| Addendum B compatibility | A14 cases Q01, Q02 and B04-09 verify pricing snapshots and buyer ticket visibility. B03-15 and B04-10 verify seat and current holder reporting. B02-07–15 and S2 cover redemptions, expiry and waitlist promotion. |
+| Finance and concurrency | Independent oracle plus B01 and S1–S5 cover per-ticket rounding, retained fees, cumulative refunds and team scope. C01–C05, B02-14/15, B03-11 and B04-12–14 verify concurrent outcomes. B04-16 verifies the signed transfer notification. |
+| Deployment and performance | Exact clean-clone startup, restart, volume reset, pre-B upgrade evidence and the seven-route workload are tied to their tested revisions. [A16 evidence](engineering-log.md#a16--final-release-verification) |

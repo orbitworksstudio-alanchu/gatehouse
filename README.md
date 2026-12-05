@@ -2,6 +2,8 @@
 
 Gatehouse is the backend API for a multi-tenant event ticketing system. It supports authentication, organization and event management, public discovery, reserved and general-admission inventory, promo codes, ticket transfers, orders with service fees and tax, mock payments, refunds, a financial ledger, FIFO waitlists, coordinated event cancellation, ticket check-in, attendee CSV import and export, event covers, nested teams and signed, team-scoped webhooks.
 
+[Judge guide](JUDGE-GUIDE.md) · [Architecture](ARCHITECTURE.md) · [Requirements](docs/REQUIREMENTS.md) · [Decisions](DECISIONS.md) · [Agent harness](HARNESS.md)
+
 ## Run
 
 From the repository root, with Docker Engine and Compose available:
@@ -28,6 +30,8 @@ docker compose run --rm --build tests
 
 The suite runs in its own container against a separate disposable PostgreSQL service (`test-db`), so it never shares data or background workers with the running API. It uses PostgreSQL to verify sessions, tenant isolation, error precedence, pagination and concurrent writes. The suite also checks event publication, DST conversion, readiness and migrations. Order, finance and attendee tests use real TCP requests with PostgreSQL lock barriers to verify concurrency and reconcile persisted inventory, ticket states, ledger totals, waitlist priority and outbox events. Webhook tests use local loopback receivers, a local test certificate authority and a fake DNS resolver, so they never contact external hosts.
 
+The independent HTTP suite covers Addendum B and its interactions with the original specification and Addendum A. It includes an integer-cent financial oracle, quick and complete runs, and machine-readable per-case results. [Independent acceptance instructions](acceptance/README.md)
+
 ## Benchmark
 
 `tests/benchmark.py` builds the full-scale fixture through the public API, measures the seven scoring routes with 50 concurrent clients and then checks persisted inventory, order, ticket and ledger invariants in PostgreSQL. Run it in its own Compose project so it never touches the normal installation:
@@ -39,7 +43,19 @@ docker compose -p gatehouse-bench --profile test run --rm --build --no-deps \
 docker compose -p gatehouse-bench --profile test down -v
 ```
 
-The fixture has one organization, 100 events (90 published, 5 cancelled after sales and 5 drafts), 5,200 orders, 11,715 tickets (5,000 complimentary) and 5,410 ledger entries. Each route gets 250 warm-up requests and 2,000 timed requests from 50 closed-loop clients, using default pagination. In the Addendum B run on a 4-vCPU arm64 Colima VM, all seven routes were below 500 ms p95. The highest p95 was 381.18 ms for the order creation. All 14,000 timed requests returned the expected status, and all inventory and financial checks passed. The full results and benchmark method are in the [Addendum B engineering log](docs/engineering-log.md#a13--addendum-b) and the [A10 engineering log](docs/engineering-log.md#a10--full-scale-performance-and-correctness).
+The fixture has one organization, 100 events, 11,715 tickets and 5,410 ledger entries. Each route gets 250 warm-up and 2,000 timed requests from 50 clients, with default pagination. On the final application commit `b697a82`, all seven routes met the 500 ms p95 threshold. The largest p95 was 376.06 ms (organization order list). All 14,000 timed requests returned expected statuses, and persisted financial and inventory checks passed.
+
+| Route | p95 (ms) | Timed requests | Unexpected |
+| --- | ---: | ---: | ---: |
+| Public event list | 328.88 | 2,000 | 0 |
+| Public event detail | 126.95 | 2,000 | 0 |
+| Order detail | 172.07 | 2,000 | 0 |
+| Organization order list | 376.06 | 2,000 | 0 |
+| Attendee list | 354.08 | 2,000 | 0 |
+| Ledger | 357.01 | 2,000 | 0 |
+| Order creation | 358.70 | 2,000 | 0 |
+
+[Environment and reconciliation](docs/engineering-log.md#a16--final-release-verification) · [Benchmark method](DECISIONS.md#d19--full-scale-benchmark-method-a10)
 
 ## Identity API
 
@@ -102,7 +118,7 @@ All three routes require an organization owner or staff with access to the event
 
 Codes use 4–32 ASCII letters, digits or hyphens, are returned uppercase, and are unique per event (`409 promo_code_taken`). The discount is `percent` from 1 to 100 or `amount` from 1 cent. Omit eligible ticket types or supply an empty list to cover all types on the event. An optional UTC validity window includes its start and excludes its end. Codes default to active. A null redemption limit means unlimited, and an explicit limit must be positive. The response includes `id`, `redemptions` and `created_at`. Reducing the limit below the current count returns `409 max_redemptions_below_used`. Use `active: false` to deactivate a code.
 
-Send one optional `promo_code` when creating an order. Missing, inactive, out-of-window and inapplicable codes all return `400 invalid_promo_code`. A full code returns `409 promo_code_exhausted`. A user who already holds or has paid for an order with the code receives `409 promo_code_already_used`. Each successful order reserves one redemption. Cancelling or expiring an unpaid order releases its redemption. Paid, refunded and partially refunded orders retain theirs.
+Send one optional `promo_code` when creating an order. Unknown, inactive, out-of-window and inapplicable codes all return `400 invalid_promo_code`. A full code returns `409 promo_code_exhausted`. A user who already holds or has paid for an order with the code receives `409 promo_code_already_used`. Each successful order reserves one redemption. Cancelling or expiring an unpaid order releases its redemption. Paid, refunded and partially refunded orders retain theirs.
 
 
 ## Orders and tickets
@@ -235,11 +251,12 @@ A `ticket.transferred` notification contains the ticket without its code, plus `
 | `docker/` | Automatic random credentials and application database role |
 | `tests/` | Contract and PostgreSQL integration tests |
 
-Gatehouse is a modular monolith. The [engineering decisions](DECISIONS.md) describe shared authorization and PostgreSQL transaction conventions. The [requirements matrix](docs/REQUIREMENTS.md) connects each assignment to its implementation and checks. The [engineering log](docs/engineering-log.md) records observed acceptance results.
+Gatehouse runs one FastAPI process and one PostgreSQL database. Inventory writes share a per-event transaction lock. An order records its integer-cent pricing, seat holds and promo redemption in that transaction. Payment and refunds use those snapshots. The order-expiry task reads stored deadlines. Webhook delivery uses a transactional outbox and a separate worker pool to resume queued sends after a restart. [Architecture and data model](ARCHITECTURE.md) · [Engineering log](docs/engineering-log.md)
 
 ## Known limitations
 
 - **Tested platform.** All measurements ran on one Apple M3 Pro host, inside a Colima Linux arm64 VM with 4 vCPUs and 5.8 GiB of memory. Client, API and PostgreSQL shared that VM. Linux amd64 images were built and tested only under emulation, early in the project. Performance on native amd64 or on the organizer's hardware has not been measured.
+- **Loopback port.** Compose publishes the API on `127.0.0.1:8080` for the local grader.
 - **Load beyond 50 clients.** The published requirement is 50 concurrent clients, and the [benchmark](#benchmark) measures exactly that. Probes at 100 concurrent clients completed registrations, logins, orders and public reads with no errors (see the [engineering log](docs/engineering-log.md#a121--final-corrections)). No capacity figure is claimed beyond that.
 - **Bounded request admission.** A single uvicorn process serves the API, and every limit below applies per process. Requests queue rather than fail, but each queue has a fixed length and a maximum wait. A request that cannot get a slot in time receives `503 service_unavailable`. That code is not in the published error list and appears only under overload or when the database is unreachable.
 
@@ -251,5 +268,5 @@ Gatehouse is a modular monolith. The [engineering decisions](DECISIONS.md) descr
 
   On the test VM, a burst of 50 registrations or logins finished in about 2–3 s, because Argon2id hashing is deliberately expensive. A webhook registration whose DNS lookup fails also returns `503` and can be retried.
 - **Base images.** The pinned `python:3.12.16-slim-bookworm` and `postgres:16.16-alpine3.23` images carry known operating-system advisories. They were triaged and the pins kept; the [engineering log](docs/engineering-log.md#a11--final-functional-compliance) lists them with the reasoning. Moving to Debian 13 or Alpine 3.24 is a platform change and was deferred.
-- **Cold start.** Startup to a healthy API took about 3 s with prebuilt images. Fully cold registry downloads were never timed, and image builds were timed separately from startup.
+- **Cold start.** A fresh clone reached health in 9.571 s using exact `docker compose up` with base images cached. Fully cold registry downloads were outside that measurement. [A16 run](docs/engineering-log.md#a16--final-release-verification)
 - **Long exports.** A CSV export holds one database connection and a read-only snapshot while it streams. It is therefore subject to the database's 10 s statement timeout and 15 s idle-in-transaction timeout, as well as the connection limits above.

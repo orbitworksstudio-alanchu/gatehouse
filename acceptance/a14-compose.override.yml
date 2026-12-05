@@ -1,0 +1,10 @@
+# A14 acceptance override: isolated host port and a short hold so expiry cases run.
+# Use with: docker compose -p gatehouse-a14 -f docker-compose.yml -f <this file> up -d --build --wait
+services:
+  api:
+    environment:
+      ORDER_HOLD_SECONDS: "5"
+      # Optional, for B04-16 (signed webhook body). Colima exposes the macOS host as host.lima.internal.
+      WEBHOOK_ALLOWED_HOSTS: "host.lima.internal"
+    ports: !override
+      - "127.0.0.1:18080:8080"
