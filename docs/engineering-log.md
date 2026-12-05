@@ -116,6 +116,8 @@ On December 5 at 12:24 EST, local and remote `main` both pointed to `d1e0f924cb5
   - API and database logs contained neither the mock card nor the bearer token.
   - Both A05 projects were removed with scoped `down -v`.
 
+- Release candidate `cd166280dde6d197554771ff8db1c0dd1912e684` was cloned fresh from the private remote. With empty volumes and cached layers, exact `docker compose up` returned health on port 8080 in 3.840 s with body `{"status":"ok"}`. The full suite then passed 172 of 172 cases in 71.05 s against that project. Scoped `docker compose down -v` removed only that project's volumes. The next startup reported healthy with zero users and refunds and schema version 5, and was then removed. Gitleaks found no leaks in the staged diff, the clean tree or the Git history. A05 added no dependencies.
+
 ### Preliminary latency
 
 The probe ran on the same local Colima arm64 environment as A04 and sent TCP requests to `api:8080`. The fixture was one organization with 5,000 ledger entries: 200 API-created paid orders and 4,800 payment rows seeded through SQL. It also had 200 refundable two-ticket orders, one sold-out type and 200 waitlist identities. Each route ran 20 serial requests, a 10-client warm-up and three timed 50-client waves. The table reports nearest-rank p95. After the run, inventory and finance reconciled: gross 1,080,000, refunded 270,000 and net 810,000.
