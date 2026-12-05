@@ -1,6 +1,6 @@
 # Gatehouse
 
-Gatehouse is the backend API for a multi-tenant event ticketing system. It supports authentication, organization and event management, public discovery, ticket inventory, orders, mock payments, refunds, a financial ledger, FIFO waitlists, coordinated event cancellation, ticket check-in, attendee CSV import and export, and event covers.
+Gatehouse is the backend API for a multi-tenant event ticketing system. It supports authentication, organization and event management, public discovery, ticket inventory, orders, mock payments, refunds, a financial ledger, FIFO waitlists, coordinated event cancellation, ticket check-in, attendee CSV import and export, event covers, nested teams and signed, team-scoped webhooks.
 
 ## Run
 
@@ -26,7 +26,7 @@ With this project's Compose services running:
 docker compose run --rm --build tests
 ```
 
-Run the suite against a disposable Gatehouse project. It uses PostgreSQL to verify sessions, tenant isolation, error precedence, pagination and concurrent writes. The suite also checks event publication, DST conversion, readiness and migrations. Order, finance and attendee tests use real TCP requests with PostgreSQL lock barriers to verify concurrency and reconcile persisted inventory, ticket states, ledger totals, waitlist priority and outbox events.
+Run the suite against a disposable Gatehouse project. It uses PostgreSQL to verify sessions, tenant isolation, error precedence, pagination and concurrent writes. The suite also checks event publication, DST conversion, readiness and migrations. Order, finance and attendee tests use real TCP requests with PostgreSQL lock barriers to verify concurrency and reconcile persisted inventory, ticket states, ledger totals, waitlist priority and outbox events. Webhook tests use local loopback receivers, a local test certificate authority and a fake DNS resolver, so they never contact external hosts.
 
 ## Identity API
 
@@ -135,7 +135,7 @@ CSV export streams all event tickets with columns `ticket_id,email,name,ticket_t
 
 Covers are limited to 5,242,880 file bytes and stored in PostgreSQL. The server detects and decodes PNG or JPEG from the bytes, up to 25 million total decoded pixels across at most 100 frames. Each upload replaces the previous image atomically. An event has `cover_url: null` until its first upload. Public retrieval returns the detected image type and returns `404 not_found` for a draft, cancelled, missing, or coverless event. Imports and covers enforce their file limits and a separate 64 KiB allowance for multipart framing and fields.
 
-The API records five transactional outbox topics for webhook delivery. See [the outbox contract](DECISIONS.md#d15--a07-outbox-contract).
+Each of these state changes records a transactional outbox message that drives [webhook delivery](#webhooks).
 
 ## Teams (Addendum A)
 
@@ -153,7 +153,31 @@ In this table, `T` stands for `/api/orgs/{orgId}/teams`.
 
 Team objects contain `id`, `org`, `name`, `parent_team_id` and `created_at`. Teams nest at most five levels deep (`400 team_too_deep`). A team cannot become its own ancestor (`400 team_cycle`), and a team with child teams or any event cannot be deleted (`409 team_not_empty`). Deleting a team removes its memberships. Removing a user from the organization removes all of their team memberships. A user can be in several teams with one role in each. Adding an existing member returns `409 already_member`. Only organization members can join a team. Leads can add only users who are already in a team of their led subtree, and only an owner can add someone's first team or remove their last one.
 
-Events carry `team_id` (null when unassigned) on every response. Staff in at least one team see and manage only unassigned events and events in their teams' subtrees. Everything else returns 404 and is filtered out of event, order, attendee and ledger lists. Staff in no team keep organization-wide access. Leads can also refund and view ledger entries for events in their led subtrees. Changing an event's team requires the owner role or leading both the current and the new team. Public routes and buyers' own orders and tickets are unaffected. [roles.md](roles.md) has the full matrix and [D16](DECISIONS.md#d16--teams-and-hierarchical-authorization-a07-addendum-a) has the design. Team-scoped webhooks are deferred to A08 ([D17](DECISIONS.md#d17--a08-webhook-authorization-interface)).
+Events carry `team_id` (null when unassigned) on every response. Staff in at least one team see and manage only unassigned events and events in their teams' subtrees. Everything else returns 404 and is filtered out of event, order, attendee and ledger lists. Staff in no team keep organization-wide access. Leads can also refund and view ledger entries for events in their led subtrees. Changing an event's team requires the owner role or leading both the current and the new team. Public routes and buyers' own orders and tickets are unaffected. [roles.md](roles.md) has the full matrix and [D16](DECISIONS.md#d16--teams-and-hierarchical-authorization-a07-addendum-a) has the design. Leads manage their own [webhooks](#webhooks), which receive only events they lead.
+
+## Webhooks
+
+In this table, `W` stands for `/api/orgs/{orgId}/webhooks`.
+
+| Method and path | Access | Input | Success |
+| --- | --- | --- | --- |
+| `POST W` | Owner, or a current team lead | `{"url":"https://example.com/receiver","events":["order.paid"]}` | 201 `{webhook, secret}` |
+| `GET W` | Owner (all), lead (own) | `limit`, `cursor` | 200 `{items, next_cursor}` |
+| `DELETE W/{webhookId}` | Owner (any), lead (own) | Empty | 204 |
+| `GET W/{webhookId}/deliveries` | Owner (any), lead (own) | `limit`, `cursor` | 200 `{items, next_cursor}` |
+
+Supported events are `order.paid`, `order.refunded`, `ticket.checked_in`, `waitlist.promoted` and `event.cancelled`. Duplicate names collapse and unknown names return `400 validation_error`. A webhook object contains `id`, `org`, `url`, `events`, `scope` (`organization` or `lead`), `created_by` and `created_at`. The `secret` appears only in the creation response. Each delivery-history item is one attempt: `id`, `webhook_id`, `event_id`, `event_type`, `attempt` (1–5), `status_code` (null when no response arrived), `outcome` (`in_progress`, `succeeded` or `failed`), `error`, `created_at` and `completed_at`. Lists are oldest first, default 50, maximum 100, with cursors bound to the caller, organization and webhook.
+
+**Team scope.** A webhook created by an owner receives every subscribed event in the organization. A webhook created by a lead belongs to that lead and receives an event only if, when the event fires, the event's team is in the subtree of a team the creator leads. Unassigned events have no lead. A lead lists, deletes and reads history only for their own webhooks; anything else returns 404. Staff who lead nothing get 403. A lead who loses lead status keeps their webhooks, which receive nothing new until they lead again. Missed events are not replayed. Removal from the organization works the same way. A webhook's scope is fixed when it is created and never changes with its creator's role.
+
+**Delivery.** Each delivery is an HTTP POST with `Content-Type: application/json` and the body `{"id":"…","type":"…","created_at":"…","data":{…}}`. The `id` is unique to the logical event and is identical on every retry, as are the body bytes. `data` holds the event fields and API objects: `order` for `order.paid` and `waitlist.promoted`, `refund` and `order` for `order.refunded`, `ticket` for `ticket.checked_in` and `event` for `event.cancelled`. Ticket codes, holder contact details, card input, tokens and secrets never appear in webhook bodies. Every attempt sends:
+
+- `X-Gatehouse-Timestamp`: Unix seconds at the time of the attempt.
+- `X-Gatehouse-Signature`: `sha256=` followed by the hex HMAC-SHA256 of `timestamp + "." + raw_body`, keyed with the webhook secret.
+
+Receivers should verify the signature over the exact bytes received and deduplicate on `id`. Delivery runs in the background and never delays or fails the API request that triggered it. A non-2xx response, any redirect (never followed) or no response within five seconds is a failed attempt. A webhook gets at most five attempts, and the delay after failed attempt n is `WEBHOOK_RETRY_BASE_SECONDS × 2^(n−1)` (2 s by default). Deliveries and retry schedules are stored in PostgreSQL and resume after a restart. Deleting a webhook cancels its queued and scheduled attempts. An attempt already in flight still completes and its result is recorded.
+
+**Destinations.** Only `http` and `https` URLs without credentials or fragments are accepted. Registration rejects any destination that resolves to a loopback, private, link-local, cloud metadata or other non-public address, including IPv4-mapped and alternate numeric forms. Each attempt resolves the name again, rejects it if any answer is forbidden and connects to a validated address, keeping certificate and hostname verification for HTTPS. Proxy environment variables are ignored. `WEBHOOK_ALLOWED_HOSTS` (default empty) is a comma-separated list of exact hostnames, matched case-insensitively, that skip the address check. [D18](DECISIONS.md#d18--webhook-engine-and-team-scoped-recipients-a08) describes the design and its guarantees.
 
 ## Architecture
 
@@ -168,8 +192,9 @@ Events carry `team_id` (null when unassigned) on every response. Staff in at lea
 | `gatehouse/finance/` | Refunds, the organization ledger and coordinated event cancellation |
 | `gatehouse/waitlist/` | FIFO waitlist membership and in-transaction promotion |
 | `gatehouse/teams/` | Team hierarchy, team membership routes and the shared hierarchical authorization scope |
+| `gatehouse/webhooks/` | Webhook routes, SSRF-safe destination validation, pinned signed delivery and the retry worker |
 | `gatehouse/identity/` | Authentication, membership, tenant visibility and permission rules |
 | `docker/` | Automatic random credentials and application database role |
 | `tests/` | Contract and PostgreSQL integration tests |
 
-Gatehouse is a modular monolith. The [engineering decisions](DECISIONS.md) describe shared authorization and PostgreSQL transaction conventions. The [requirements matrix](docs/REQUIREMENTS.md) connects A01 through A07 to implementation and checks. The [engineering log](docs/engineering-log.md) records observed acceptance results.
+Gatehouse is a modular monolith. The [engineering decisions](DECISIONS.md) describe shared authorization and PostgreSQL transaction conventions. The [requirements matrix](docs/REQUIREMENTS.md) connects A01 through A08 to implementation and checks. The [engineering log](docs/engineering-log.md) records observed acceptance results.

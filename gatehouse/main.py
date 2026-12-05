@@ -1,8 +1,9 @@
 """FastAPI application and database-backed readiness endpoint."""
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable
 from contextlib import asynccontextmanager, suppress
+from dataclasses import dataclass
 
 from anyio import CapacityLimiter
 from fastapi import APIRouter, FastAPI, Request
@@ -26,8 +27,21 @@ from gatehouse.orders.routes import router as orders_router
 from gatehouse.teams.routes import router as teams_router
 from gatehouse.waitlist import service as waitlist
 from gatehouse.waitlist.routes import router as waitlist_router
+from gatehouse.webhooks.routes import router as webhooks_router
+from gatehouse.webhooks.secrets import SecretBox
+from gatehouse.webhooks.worker import WebhookWorker
 
 router = APIRouter(prefix="/api")
+
+
+@dataclass(frozen=True, slots=True)
+class WebhookConfig:
+    allowed_hosts: tuple[str, ...]
+    box: SecretBox
+
+
+def run_webhooks(worker: WebhookWorker) -> Awaitable[None]:
+    return worker.run()
 
 
 @router.get("/health")
@@ -52,8 +66,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         config = settings if settings is not None else Settings.from_env()
         pool = make_pool(config)
+        # Delivery uses its own two connections and never holds one during network I/O.
+        webhook_pool = make_pool(config, name="gatehouse-webhooks", min_size=0, max_size=2)
         try:
             await pool.open(wait=True, timeout=35)
+            await webhook_pool.open()
             app.state.migration = await migrate(pool)
             app.state.pool = pool
             app.state.settings = config
@@ -63,14 +80,23 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             passwords = PasswordWork()
             await passwords.initialize()
             app.state.passwords = passwords
+            box = SecretBox(config.cursor_key)
+            app.state.webhooks = WebhookConfig(config.webhook_allowed_hosts, box)
             expiry = asyncio.create_task(run_expiry(pool), name="order-expiry")
+            webhooks = asyncio.create_task(run_webhooks(WebhookWorker(
+                webhook_pool, box, retry_base=config.webhook_retry_base_seconds,
+                allowed_hosts=config.webhook_allowed_hosts,
+            )), name="webhook-delivery")
             try:
                 yield
             finally:
-                expiry.cancel()
-                with suppress(asyncio.CancelledError):
-                    await expiry
+                for task in (expiry, webhooks):
+                    task.cancel()
+                for task in (expiry, webhooks):
+                    with suppress(asyncio.CancelledError):
+                        await task
         finally:
+            await webhook_pool.close()
             await pool.close()
 
     app = FastAPI(
@@ -91,6 +117,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(attendees_router)
     app.include_router(covers_router)
     app.include_router(teams_router)
+    app.include_router(webhooks_router)
     return app
 
 

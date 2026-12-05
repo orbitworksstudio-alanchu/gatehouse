@@ -125,16 +125,12 @@ async def event_team(connection: AsyncConnection, event_id: str) -> str | None:
 
 
 async def event_leads(connection: AsyncConnection, team_id: str | None) -> set[str]:
-    """Users who lead an event with this team at the current snapshot (A08 recipient eligibility)."""
+    """Users who lead an event with this team at the current snapshot (A08 recipient eligibility).
+
+    The definition lives in the SQL function `gatehouse_team_leads` (migration 0008), which the
+    webhook capture trigger also uses, so API checks and delivery capture share one rule.
+    """
     if team_id is None:
         return set()
-    result = await connection.execute("""
-        WITH RECURSIVE up (id, parent) AS (
-            SELECT id, parent_team_id FROM teams WHERE id = %s
-            UNION ALL
-            SELECT t.id, t.parent_team_id FROM teams t JOIN up ON t.id = up.parent
-        )
-        SELECT DISTINCT tm.user_id FROM team_memberships tm JOIN up ON up.id = tm.team_id
-        WHERE tm.role = 'lead'
-    """, (team_id,))
+    result = await connection.execute("SELECT user_id FROM gatehouse_team_leads(%s)", (team_id,))
     return {user_id for (user_id,) in await result.fetchall()}

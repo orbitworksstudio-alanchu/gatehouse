@@ -22,5 +22,10 @@ def _encode(value: Any) -> Any:
     return jsonable_encoder(value, custom_encoder={datetime: utc_iso, BaseModel: _encode_model})
 
 
+def json_ready(data: Any) -> Any:
+    """Encode API objects (UTC timestamps, models) into plain JSON values."""
+    return _encode(data)
+
+
 def json_response(data: Any, *, status_code: int = 200) -> JSONResponse:
     return JSONResponse(_encode(data), status_code=status_code, headers={"Cache-Control": "no-store"})

@@ -32,7 +32,8 @@ async def identity():
 
 
 def email():
-    return f"{new_id().lower()}@example.test"
+    # A fixed letter prefix: a random ID may start with "-", which CSV export correctly escapes.
+    return f"u{new_id().lower()}@example.test"
 
 
 def headers(account):

@@ -12,7 +12,10 @@ from psycopg_pool import AsyncConnectionPool
 from gatehouse.config import Settings
 
 
-def make_pool(settings: Settings) -> AsyncConnectionPool:
+def make_pool(
+    settings: Settings, *, name: str = "gatehouse", min_size: int = 1, max_size: int = 12,
+) -> AsyncConnectionPool:
+    """The API pool, or a small separate pool so background delivery cannot starve requests."""
     return AsyncConnectionPool(
         kwargs={
             "host": settings.db_host,
@@ -21,16 +24,16 @@ def make_pool(settings: Settings) -> AsyncConnectionPool:
             "password": settings.db_password,
             "autocommit": True,
             "connect_timeout": 3,
-            "application_name": "gatehouse",
+            "application_name": name,
             "options": "-c timezone=UTC -c statement_timeout=10000 -c idle_in_transaction_session_timeout=15000",
         },
-        min_size=1,
-        max_size=12,
+        min_size=min_size,
+        max_size=max_size,
         max_waiting=64,
         timeout=2,
         check=AsyncConnectionPool.check_connection,
         open=False,
-        name="gatehouse",
+        name=name,
     )
 
 

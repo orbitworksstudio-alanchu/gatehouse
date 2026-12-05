@@ -12,6 +12,7 @@ from gatehouse.db.idempotency import KeyScope, Replay, request_digest
 from gatehouse.db.ledger import append_entry
 from gatehouse.db.outbox import enqueue
 from gatehouse.db.transactions import require_transaction
+from gatehouse.events.models import public_event
 from gatehouse.events.store import lock_event_for_write, ticket_types_by_id
 from gatehouse.ids import new_id
 from gatehouse.orders import store
@@ -58,11 +59,13 @@ async def record_refund(
             connection, organization_id=order["organization_id"], order_id=order["id"],
             entry_type="refund", amount_cents=amount, refund_id=refund["id"],
         )
+    public = public_refund(refund, ticket_ids)
+    items = (await store.order_items(connection, [order["id"]]))[order["id"]]
     await enqueue(connection, organization_id=order["organization_id"], topic="order.refunded", payload={
         "order_id": order["id"], "event_id": order["event_id"], "refund_id": refund["id"],
         "amount_cents": amount, "ticket_ids": ticket_ids, "reason": reason,
-    })
-    return public_refund(refund, ticket_ids)
+    }, resources={"refund": public, "order": public_order(order, items)})
+    return public
 
 
 async def refund_tickets(
@@ -171,7 +174,7 @@ async def cancel_event(connection: AsyncConnection, event: dict) -> dict:
     await enqueue(connection, organization_id=event["organization_id"], topic="event.cancelled", payload={
         "event_id": event["id"], "cancelled_orders": len(pending), "refunded_orders": len(by_order),
         "refunded_cents": sum(ticket["unit_price_cents"] for t in by_order.values() for ticket in t),
-    })
+    }, resources={"event": public_event(cancelled)})
     return cancelled
 
 

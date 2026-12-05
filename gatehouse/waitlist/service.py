@@ -11,6 +11,7 @@ from gatehouse.db.outbox import enqueue
 from gatehouse.db.transactions import require_transaction
 from gatehouse.events.store import adjust_inventory, ticket_types_by_id
 from gatehouse.orders import settlement, store
+from gatehouse.orders.models import public_order
 
 # Set from ORDER_HOLD_SECONDS at application startup; promotions use the same hold as purchases.
 _hold = {"seconds": 600}
@@ -72,7 +73,7 @@ async def promote_one(connection: AsyncConnection, event: dict, ticket: dict, en
     await enqueue(connection, organization_id=event["organization_id"], topic="waitlist.promoted", payload={
         "event_id": event["id"], "ticket_type_id": ticket["id"], "order_id": order["id"],
         "user_id": entry["user_id"], "status": order["status"],
-    })
+    }, resources={"order": public_order(order, items)})
 
 
 async def position(connection: AsyncConnection, ticket_type_id: str, user_id: str) -> int | None:

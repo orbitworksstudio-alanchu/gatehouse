@@ -18,7 +18,7 @@ A user **covers** an event when the event has no team or its team is in the subt
 | Change an event's `team_id` | Yes | 403 | 403 | Only between teams they lead, never to none | 404 |
 | Refund orders | All events | 403 | 403 | Led events | 404 |
 | View ledger and summary | All entries | 403 | 403 | Entries for led events | 404 |
-| Manage webhooks (A08) | Organization-wide | 403 | 403 | Own webhooks, led events | 404 |
+| Create, list and delete webhooks and read delivery history | All webhooks; new ones receive every event | 403 | 403 | Own webhooks only (others 404); new ones receive only led events | 404 |
 | Cancel events, manage organization members | Yes | 403 | 403 | 403 | 404 |
 | Create root teams, rename, move or delete teams | Yes | 403 | 403 | 403 | 404 |
 | Create child teams | Anywhere | 403 | 403 | Under led subtree | 404 |
@@ -27,6 +27,8 @@ A user **covers** an event when the event has no team or its team is in the subt
 | View, pay or cancel own orders and see own tickets | Yes | Yes | Yes | Yes | Yes |
 | View another buyer's order | Yes | Yes | Covered events (else 404) | Covered events (else 404) | 404 |
 | Pay or cancel another buyer's order | 403 | 403 | 403 if covered, else 404 | 403 if covered, else 404 | 404 |
+
+A webhook's scope is fixed at creation: an owner's receives every subscribed event, a lead's receives only events its creator leads when each event fires. Former leads keep their webhooks but cannot manage them and receive nothing new until they lead again ([D18](DECISIONS.md#d18--webhook-engine-and-team-scoped-recipients-a08)).
 
 Staff in no team keep organization-wide event access (rule 3). When an owner removes a staff member's last team membership, that access returns. Events a caller cannot see return `404 not_found` on every route that takes the event or something inside it, and lists filter them out before pagination. A visible resource with a disallowed action returns `403 forbidden`. [D06](DECISIONS.md#d06--tenant-access-and-membership-writes) and [D16](DECISIONS.md#d16--teams-and-hierarchical-authorization-a07-addendum-a) describe the shared guards.
 
@@ -37,5 +39,5 @@ PostgreSQL has a bootstrap administrator and an application role restricted to t
 | Role | Responsibility |
 | --- | --- |
 | Founder | Controls assignment scope, competition interpretations, acceptance and publication |
-| Assigned writer (Codex for A01–A04 and A06, Claude Code for A05 and A07) | Implements the authorized assignment, verifies the candidate and preserves evidence |
+| Assigned writer (Codex for A01–A04 and A06, Claude Code for A05, A07 and A08) | Implements the authorized assignment, verifies the candidate and preserves evidence |
 | Independent reviewer, when assigned | Reviews a pinned candidate and its evidence within the granted scope |

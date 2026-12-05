@@ -20,7 +20,7 @@ class Settings:
     db_password: str = field(repr=False)
     cursor_key: bytes = field(repr=False)
     order_hold_seconds: int = 600
-    webhook_retry_base_seconds: int = 2
+    webhook_retry_base_seconds: float = 2
     webhook_allowed_hosts: tuple[str, ...] = ()
 
     @classmethod
@@ -40,5 +40,5 @@ class Settings:
             cursor_key=cursor_key,
             order_hold_seconds=_positive_int("ORDER_HOLD_SECONDS", 600),
             webhook_retry_base_seconds=_positive_int("WEBHOOK_RETRY_BASE_SECONDS", 2),
-            webhook_allowed_hosts=tuple(host.strip() for host in allowed_hosts if host.strip()),
+            webhook_allowed_hosts=tuple(host.strip().lower() for host in allowed_hosts if host.strip()),
         )

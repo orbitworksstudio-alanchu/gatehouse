@@ -32,6 +32,16 @@ EXPORT_HEADER = ("ticket_id", "email", "name", "ticket_type", "status", "checked
 csv.field_size_limit(CSV_BYTES)
 
 
+def webhook_ticket(ticket: dict) -> dict:
+    """Ticket object for webhook bodies: never the code and no holder contact details."""
+    return {
+        "id": ticket["id"], "event": ticket["event_id"], "order": ticket["order_id"],
+        "ticket_type": ticket["ticket_type_id"], "status": ticket["status"],
+        "unit_price_cents": ticket["unit_price_cents"], "created_at": utc_iso(ticket["created_at"]),
+        "checked_in_at": utc_iso(ticket["checked_in_at"]) if ticket["checked_in_at"] is not None else None,
+    }
+
+
 async def check_in(connection: AsyncConnection, event: dict, code: str) -> dict:
     require_transaction(connection)
     async with connection.cursor(row_factory=dict_row) as cursor:
@@ -52,7 +62,7 @@ async def check_in(connection: AsyncConnection, event: dict, code: str) -> dict:
         raise APIError("already_checked_in", "This ticket has already been checked in.")
     await enqueue(connection, organization_id=event["organization_id"], topic="ticket.checked_in", payload={
         "event_id": event["id"], "ticket_id": ticket["id"], "checked_in_at": utc_iso(ticket["checked_in_at"]),
-    })
+    }, resources={"ticket": webhook_ticket(ticket)})
     return ticket
 
 

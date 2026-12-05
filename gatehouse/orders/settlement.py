@@ -21,8 +21,10 @@ async def issue_paid_order(
             connection, organization_id=order["organization_id"], order_id=order["id"],
             entry_type="payment", amount_cents=order["total_cents"],
         )
+    public = public_order(order, items)
     await enqueue(
         connection, organization_id=order["organization_id"], topic="order.paid",
         payload={"order_id": order["id"], "event_id": order["event_id"], "total_cents": order["total_cents"]},
+        resources={"order": public},
     )
-    return {"order": public_order(order, items), "tickets": [public_ticket(ticket) for ticket in tickets]}
+    return {"order": public, "tickets": [public_ticket(ticket) for ticket in tickets]}
