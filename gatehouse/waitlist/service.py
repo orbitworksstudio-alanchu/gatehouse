@@ -12,6 +12,7 @@ from gatehouse.db.transactions import require_transaction
 from gatehouse.events.store import adjust_inventory, ticket_types_by_id
 from gatehouse.orders import settlement, store
 from gatehouse.orders.models import public_order
+from gatehouse.orders.pricing import order_amounts, price_line
 
 # Set from ORDER_HOLD_SECONDS at application startup; promotions use the same hold as purchases.
 _hold = {"seconds": 600}
@@ -56,17 +57,18 @@ async def promote_waitlist(connection: AsyncConnection, event: dict, ticket_type
 
 
 async def promote_one(connection: AsyncConnection, event: dict, ticket: dict, entry: dict, now) -> None:
-    price = ticket["price_cents"]
-    items = [{"ticket_type_id": ticket["id"], "quantity": 1, "unit_price_cents": price}]
+    items = [price_line(event, ticket, 1)]
+    amounts = order_amounts(items)
+    total = amounts["total_cents"]
     if not await adjust_inventory(
-        connection, event["id"], ticket["id"], held_delta=1 if price else 0, sold_delta=0 if price else 1,
+        connection, event["id"], ticket["id"], held_delta=1 if total else 0, sold_delta=0 if total else 1,
     ):
         raise RuntimeError("Waitlist promotion violated the guarded counters.")
     order = await store.insert_order(
-        connection, buyer_id=entry["user_id"], event=event, items=items, total_cents=price,
-        expires_at=now + timedelta(seconds=_hold["seconds"]) if price else None, source="waitlist",
+        connection, buyer_id=entry["user_id"], event=event, items=items, amounts=amounts,
+        expires_at=now + timedelta(seconds=_hold["seconds"]) if total else None, source="waitlist",
     )
-    if not price:
+    if not total:
         await settlement.issue_paid_order(
             connection, order, items, holder_email=entry["email"], holder_name=entry["name"],
         )

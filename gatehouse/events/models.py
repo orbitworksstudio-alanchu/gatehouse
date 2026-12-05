@@ -22,11 +22,13 @@ class EventInput(StrictRequest):
     timezone: str
     starts_at_local: str
     ends_at_local: str
+    tax_rate_bps: Annotated[int, Field(ge=0, le=2500)] = 0
 
 
 class TicketTypeInput(StrictRequest):
     name: str
     price_cents: Annotated[int, Field(ge=0, le=100_000_000)]
+    fee_cents: Annotated[int, Field(ge=0, le=100_000_000)] = 0
     quantity: Annotated[int, Field(ge=1, le=1_000_000)]
     max_per_order: Annotated[int, Field(ge=1, le=1_000)] = 10
     sales_start: str | None = None
@@ -71,6 +73,7 @@ def event_values(data: object, *, previous: dict | None = None) -> tuple:
         return (
             event.title, event.description, event.timezone,
             previous["starts_at_local"], previous["ends_at_local"], previous["starts_at"], previous["ends_at"],
+            event.tax_rate_bps,
         )
     if event.timezone not in iana_zones():
         raise APIError("validation_error", "Unknown IANA time zone.")
@@ -81,11 +84,12 @@ def event_values(data: object, *, previous: dict | None = None) -> tuple:
     end = wall_time_to_utc(local_end, zone)
     if end <= start:
         raise APIError("validation_error", "The event must end after it starts.")
-    return event.title, event.description, event.timezone, local_start, local_end, start, end
+    return event.title, event.description, event.timezone, local_start, local_end, start, end, event.tax_rate_bps
 
 
 def event_input(event: dict) -> dict:
     return {
+        "tax_rate_bps": event["tax_rate_bps"],
         "title": event["title"], "description": event["description"], "timezone": event["timezone"],
         "starts_at_local": event["starts_at_local"].isoformat(),
         "ends_at_local": event["ends_at_local"].isoformat(),
@@ -94,6 +98,7 @@ def event_input(event: dict) -> dict:
 
 def ticket_input(ticket: dict) -> dict:
     return {
+        "fee_cents": ticket["fee_cents"],
         "name": ticket["name"], "price_cents": ticket["price_cents"],
         "quantity": ticket["quantity"], "max_per_order": ticket["max_per_order"],
         "sales_start": utc_iso(ticket["sales_start"]) if ticket["sales_start"] is not None else None,
@@ -105,7 +110,7 @@ def ticket_values(data: object) -> tuple:
     ticket = validate_fields(data, TicketTypeInput)
     start = parse_timestamp(ticket.sales_start, UTC_TIME, "sales_start") if ticket.sales_start is not None else None
     end = parse_timestamp(ticket.sales_end, UTC_TIME, "sales_end") if ticket.sales_end is not None else None
-    return ticket.name, ticket.price_cents, ticket.quantity, ticket.max_per_order, start, end
+    return ticket.name, ticket.price_cents, ticket.quantity, ticket.max_per_order, start, end, ticket.fee_cents
 
 
 def public_event(event: dict) -> dict:

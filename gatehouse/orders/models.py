@@ -7,6 +7,7 @@ from pydantic import Field
 from gatehouse.api.input import StrictRequest
 from gatehouse.api.serialization import utc_iso
 from gatehouse.ids import ID_PATTERN
+from gatehouse.orders.pricing import ORDER_AMOUNTS, TICKET_AMOUNTS
 
 
 class OrderLine(StrictRequest):
@@ -16,6 +17,7 @@ class OrderLine(StrictRequest):
 
 class OrderInput(StrictRequest):
     items: Annotated[list[OrderLine], Field(min_length=1)]
+    promo_code: str | None = None
 
     def quantities(self) -> dict[str, int]:
         quantities: dict[str, int] = {}
@@ -37,7 +39,7 @@ def public_order(order: dict, items: list[dict]) -> dict:
             {key: item[key] for key in ("ticket_type_id", "quantity", "unit_price_cents")}
             for item in items
         ],
-        "total_cents": order["total_cents"],
+        **{key: order[key] for key in ORDER_AMOUNTS},
         "status": order["status"],
         "expires_at": utc_iso(order["expires_at"]) if order["expires_at"] is not None else None,
         "created_at": utc_iso(order["created_at"]),
@@ -53,6 +55,7 @@ def public_ticket(ticket: dict) -> dict:
         "holder_name": ticket["holder_name"],
         "code": ticket["code"],
         "status": ticket["status"],
-        "unit_price_cents": ticket["unit_price_cents"],
+        **{key: ticket[key] for key in TICKET_AMOUNTS},
+        "refunded_cents": ticket["refunded_cents"],
         "created_at": utc_iso(ticket["created_at"]),
     }

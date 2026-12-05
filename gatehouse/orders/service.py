@@ -13,6 +13,8 @@ from gatehouse.orders import settlement, store
 from gatehouse.orders.expiry import database_now, expire_event_orders
 from gatehouse.orders.inventory import change_inventory, end_pending_order
 from gatehouse.orders.models import public_order
+from gatehouse.orders.pricing import order_amounts, price_line
+from gatehouse.orders.promos import applicable_promo, ticket_discount
 
 ORDER_OPERATION = "order.create"
 
@@ -25,10 +27,13 @@ async def issue_paid_order(connection: AsyncConnection, order: dict, items: list
 
 async def create_order(
     connection: AsyncConnection, buyer: Principal, event: dict, key: str,
-    quantities: dict[str, int], hold_seconds: int,
+    quantities: dict[str, int], hold_seconds: int, promo_code: str | None,
 ) -> Replay | APIError:
     scope = KeyScope(buyer.user_id, ORDER_OPERATION, key)
-    digest = request_digest([event["id"], quantities])
+    identity = [event["id"], quantities]
+    if promo_code is not None:
+        identity.append(promo_code)
+    digest = request_digest(identity)
     saved = await scope.lock_and_read(connection)
     event = await lock_event_for_write(connection, event["organization_id"], event["id"])
     require_published_event(published=event["status"] == "published")
@@ -51,20 +56,33 @@ async def create_order(
     ):
         return APIError("sold_out", "A requested ticket type has insufficient inventory.")
 
+    promo = None
+    if promo_code is not None:
+        try:
+            promo = await applicable_promo(connection, event["id"], promo_code, buyer.user_id, set(quantities), now)
+        except APIError as error:
+            return error
+
     items = [
-        {"ticket_type_id": ticket_id, "quantity": quantity, "unit_price_cents": ticket_types[ticket_id]["price_cents"]}
+        price_line(event, ticket, quantity, discount=ticket_discount(promo, ticket))
         for ticket_id, quantity in quantities.items()
+        for ticket in (ticket_types[ticket_id],)
     ]
-    total = sum(item["quantity"] * item["unit_price_cents"] for item in items)
+    amounts = order_amounts(items)
+    total = amounts["total_cents"]
     expires_at = now + timedelta(seconds=hold_seconds) if total else None
     for ticket_id, quantity in quantities.items():
         await change_inventory(
             connection, event["id"], ticket_id, held_delta=quantity if total else 0, sold_delta=0 if total else quantity,
         )
     order = await store.insert_order(
-        connection, buyer_id=buyer.user_id, event=event, items=items, total_cents=total,
+        connection, buyer_id=buyer.user_id, event=event, items=items, amounts=amounts,
         expires_at=expires_at, idempotency_key=key,
     )
+    if promo is not None:
+        await connection.execute("""
+            INSERT INTO promo_redemptions (order_id, promo_id, event_id, user_id) VALUES (%s, %s, %s, %s)
+        """, (order["id"], promo["id"], event["id"], buyer.user_id))
     if total:
         body = {"order": public_order(order, items), "tickets": []}
     else:

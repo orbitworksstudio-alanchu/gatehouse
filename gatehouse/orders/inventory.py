@@ -28,6 +28,10 @@ async def release_inventory(
     await promote_waitlist(connection, event, released.keys())
 
 
+async def release_promos(connection: AsyncConnection, order_ids: list[str]) -> None:
+    await connection.execute("DELETE FROM promo_redemptions WHERE order_id = ANY(%s)", (order_ids,))
+
+
 async def end_pending_order(
     connection: AsyncConnection, event: dict, order: dict, items: list[dict], *, status: str,
 ) -> dict:
@@ -35,6 +39,7 @@ async def end_pending_order(
     if order["status"] != "pending" or status not in ("cancelled", "expired"):
         raise RuntimeError("Expected a pending order and a hold-release transition.")
     updated = await transition_order(connection, order, status)
+    await release_promos(connection, [order["id"]])
     await release_inventory(connection, event, {
         item["ticket_type_id"]: (item["quantity"], 0) for item in items
     })

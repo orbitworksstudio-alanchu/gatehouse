@@ -86,8 +86,8 @@ async def create_event(
     async with connection.cursor(row_factory=dict_row) as cursor:
         await cursor.execute("""
             INSERT INTO events (id, organization_id, title, description, timezone,
-                                starts_at_local, ends_at_local, starts_at, ends_at, team_id)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING *
+                                starts_at_local, ends_at_local, starts_at, ends_at, tax_rate_bps, team_id)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING *
         """, (new_id(), org_id, *values, team_id))
         return await cursor.fetchone()
 
@@ -99,7 +99,7 @@ async def update_event(connection: AsyncConnection, event: dict, values: tuple, 
         await cursor.execute("""
             UPDATE events SET title = %s, description = %s, timezone = %s,
                               starts_at_local = %s, ends_at_local = %s, starts_at = %s, ends_at = %s,
-                              team_id = %s
+                              tax_rate_bps = %s, team_id = %s
             WHERE id = %s RETURNING *
         """, (*values, team_id, event["id"]))
         return await cursor.fetchone()
@@ -148,8 +148,8 @@ async def create_ticket_type(connection: AsyncConnection, event: dict, values: t
     require_active_event(event)
     async with connection.cursor(row_factory=dict_row) as cursor:
         await cursor.execute("""
-            INSERT INTO ticket_types (id, event_id, name, price_cents, quantity, max_per_order, sales_start, sales_end)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s) RETURNING *
+            INSERT INTO ticket_types (id, event_id, name, price_cents, quantity, max_per_order, sales_start, sales_end, fee_cents)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING *
         """, (new_id(), event["id"], *values))
         return await cursor.fetchone()
 
@@ -157,11 +157,11 @@ async def create_ticket_type(connection: AsyncConnection, event: dict, values: t
 async def update_ticket_type(connection: AsyncConnection, event: dict, ticket: dict, values: tuple) -> dict:
     require_transaction(connection)
     require_active_event(event)
-    _, _, quantity, _, _, _ = values
+    quantity = values[2]
     async with connection.cursor(row_factory=dict_row) as cursor:
         await cursor.execute("""
             UPDATE ticket_types SET name = %s, price_cents = %s, quantity = %s, max_per_order = %s,
-                                    sales_start = %s, sales_end = %s
+                                    sales_start = %s, sales_end = %s, fee_cents = %s
             WHERE event_id = %s AND id = %s AND held + sold <= %s RETURNING *
         """, (*values, event["id"], ticket["id"], quantity))
         updated = await cursor.fetchone()

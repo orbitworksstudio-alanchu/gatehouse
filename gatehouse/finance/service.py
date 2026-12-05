@@ -16,8 +16,9 @@ from gatehouse.events.models import public_event
 from gatehouse.events.store import lock_event_for_write, ticket_types_by_id
 from gatehouse.ids import new_id
 from gatehouse.orders import store
-from gatehouse.orders.inventory import release_inventory
+from gatehouse.orders.inventory import release_inventory, release_promos
 from gatehouse.orders.models import public_order
+from gatehouse.orders.pricing import refund_amount
 
 REFUND_OPERATION = "order.refund"
 REFUNDABLE = ("paid", "partially_refunded")
@@ -42,7 +43,7 @@ async def record_refund(
     connection: AsyncConnection, order: dict, tickets: list[dict], *, reason: str,
 ) -> dict:
     """Record every ordinary refund, and cancellation refunds with financial movement."""
-    amount = sum(ticket["unit_price_cents"] for ticket in tickets)
+    amount = sum(refund_amount(ticket, include_fee=reason == "event_cancelled") for ticket in tickets)
     ticket_ids = sorted(ticket["id"] for ticket in tickets)
     async with connection.cursor(row_factory=dict_row) as cursor:
         await cursor.execute("""
@@ -100,7 +101,8 @@ async def refund_tickets(
         raise APIError("ticket_checked_in", "A requested ticket has already been checked in.")
 
     voided = await connection.execute("""
-        UPDATE tickets SET status = 'void' WHERE id = ANY(%s) AND order_id = %s AND status = 'valid'
+        UPDATE tickets SET status = 'void', refunded_cents = price_paid_cents + tax_cents
+        WHERE id = ANY(%s) AND order_id = %s AND status = 'valid'
     """, (ticket_ids, order["id"]))
     if voided.rowcount != len(ticket_ids):
         raise RuntimeError("Ticket state changed outside its transaction protocol.")
@@ -142,6 +144,7 @@ async def cancel_event(connection: AsyncConnection, event: dict) -> dict:
     released: Counter = Counter()
     pending = [order_id for order_id, order in orders.items() if order["status"] == "pending"]
     if pending:
+        await release_promos(connection, pending)
         await connection.execute("""
             UPDATE orders SET status = 'cancelled' WHERE id = ANY(%s) AND status = 'pending'
         """, (pending,))
@@ -150,7 +153,8 @@ async def cancel_event(connection: AsyncConnection, event: dict) -> dict:
                 released[(line["ticket_type_id"], "held")] += line["quantity"]
     if tickets:
         voided = await connection.execute("""
-            UPDATE tickets SET status = 'void' WHERE id = ANY(%s) AND status <> 'void'
+            UPDATE tickets SET status = 'void', refunded_cents = price_paid_cents + fee_cents + tax_cents
+            WHERE id = ANY(%s) AND status <> 'void'
         """, ([ticket["id"] for ticket in tickets],))
         if voided.rowcount != len(tickets):
             raise RuntimeError("Ticket state changed outside its transaction protocol.")
@@ -173,7 +177,7 @@ async def cancel_event(connection: AsyncConnection, event: dict) -> dict:
     await connection.execute("DELETE FROM waitlist_entries WHERE event_id = %s", (event["id"],))
     await enqueue(connection, organization_id=event["organization_id"], topic="event.cancelled", payload={
         "event_id": event["id"], "cancelled_orders": len(pending), "refunded_orders": len(by_order),
-        "refunded_cents": sum(ticket["unit_price_cents"] for t in by_order.values() for ticket in t),
+        "refunded_cents": sum(refund_amount(ticket, include_fee=True) for group in by_order.values() for ticket in group),
     }, resources={"event": public_event(cancelled)})
     return cancelled
 
@@ -212,4 +216,27 @@ async def ledger_page(
         FROM ledger_entries WHERE organization_id = %(org)s
     """ + scoped, args)
     gross, refunded = await result.fetchone()
-    return rows, {"gross_cents": int(gross), "refunded_cents": int(refunded), "net_cents": int(gross - refunded)}
+    team_filter = " AND e.team_id = ANY(%(teams)s)" if led_teams is not None else ""
+    result = await connection.execute("""
+        WITH priced_orders AS MATERIALIZED (
+            SELECT o.id, o.fees_cents, o.tax_cents FROM orders o JOIN events e ON e.id = o.event_id
+            WHERE o.organization_id = %(org)s AND o.status IN ('paid', 'partially_refunded', 'refunded')
+              AND (o.fees_cents > 0 OR o.tax_cents > 0)
+    """ + team_filter + """
+        ), charged AS (
+            SELECT COALESCE(sum(fees_cents), 0) AS fees, COALESCE(sum(tax_cents), 0) AS tax
+            FROM priced_orders
+        ), returned AS (
+            SELECT COALESCE(sum(t.fee_cents) FILTER (
+                       WHERE t.refunded_cents > t.price_paid_cents + t.tax_cents), 0) AS fees,
+                   COALESCE(sum(t.tax_cents), 0) AS tax
+            FROM priced_orders o JOIN tickets t ON t.order_id = o.id
+            WHERE t.status = 'void'
+        )
+        SELECT charged.fees - returned.fees, charged.tax - returned.tax FROM charged, returned
+    """, args)
+    fees, tax = await result.fetchone()
+    return rows, {
+        "gross_cents": int(gross), "refunded_cents": int(refunded), "net_cents": int(gross - refunded),
+        "fees_cents": int(fees), "tax_cents": int(tax),
+    }

@@ -48,9 +48,13 @@ async def create_order(request: Request, eventId: str) -> JSONResponse:
     key = require_key(request)
     payload = await parse_json(request, OrderInput)
     quantities = payload.quantities()
+    # The code alphabet is ASCII. Do not fold non-ASCII lookalikes into valid codes.
+    code = payload.promo_code
+    if code is not None and code.isascii():
+        code = code.upper()
     async with transaction(pool) as connection:
         result = await service.create_order(
-            connection, principal, event, key, quantities, request.app.state.settings.order_hold_seconds,
+            connection, principal, event, key, quantities, request.app.state.settings.order_hold_seconds, code,
         )
     if isinstance(result, APIError):
         raise result
