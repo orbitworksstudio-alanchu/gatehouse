@@ -26,7 +26,7 @@ With this project's Compose services running:
 docker compose run --rm --build tests
 ```
 
-Run the suite against a disposable Gatehouse project. It uses PostgreSQL to verify sessions, tenant isolation, error precedence, pagination and concurrent writes. The suite also checks event publication, DST conversion, readiness and migrations. Order, finance and attendee tests use real TCP requests with PostgreSQL lock barriers to verify concurrency and reconcile persisted inventory, ticket states, ledger totals, waitlist priority and outbox events. Webhook tests use local loopback receivers, a local test certificate authority and a fake DNS resolver, so they never contact external hosts.
+The suite runs in its own container against a separate disposable PostgreSQL service (`test-db`), so it never shares data or background workers with the running API. It uses PostgreSQL to verify sessions, tenant isolation, error precedence, pagination and concurrent writes. The suite also checks event publication, DST conversion, readiness and migrations. Order, finance and attendee tests use real TCP requests with PostgreSQL lock barriers to verify concurrency and reconcile persisted inventory, ticket states, ledger totals, waitlist priority and outbox events. Webhook tests use local loopback receivers, a local test certificate authority and a fake DNS resolver, so they never contact external hosts.
 
 ## Identity API
 

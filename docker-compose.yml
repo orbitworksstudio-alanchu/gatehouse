@@ -64,6 +64,29 @@ services:
       timeout: 3s
       retries: 15
 
+  # Disposable database for the suite, so tests never share state or background workers with
+  # the running API. No published port; `docker compose down -v` removes its anonymous volume.
+  test-db:
+    profiles: ["test"]
+    build:
+      context: .
+      target: database
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_DB: gatehouse
+      POSTGRES_PASSWORD_FILE: /run/gatehouse/postgres-password
+      POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256 --auth-local=peer"
+    volumes:
+      - credentials:/run/gatehouse:ro
+    depends_on:
+      credentials:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "pg_isready", "-q", "-h", "127.0.0.1", "-U", "gatehouse_app", "-d", "gatehouse"]
+      interval: 1s
+      timeout: 2s
+      retries: 40
+
   tests:
     profiles: ["test"]
     build:
@@ -71,11 +94,12 @@ services:
       target: tests
     environment:
       <<: *app-env
+      DB_HOST: test-db
       GATEHOUSE_DB_TESTS: "1"
     volumes:
       - credentials:/run/gatehouse:ro
     depends_on:
-      db:
+      test-db:
         condition: service_healthy
 
 volumes:
