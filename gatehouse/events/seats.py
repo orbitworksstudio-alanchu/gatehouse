@@ -28,9 +28,11 @@ async def page_seats(connection: AsyncConnection, ticket_type_id: str, limit: in
         return await cursor.fetchall()
 
 
-async def select_seats(connection: AsyncConnection, requested: dict[str, list[str]]) -> dict[str, list[str]]:
+async def select_seats(
+    connection: AsyncConnection, requested: dict[str, list[str]],
+) -> tuple[dict[str, list[str]], bool]:
     if not requested:
-        return {}
+        return {}, True
     pairs = [(ticket_type, label) for ticket_type, labels in requested.items() for label in labels]
     types, keys = zip(*pairs)
     result = await connection.execute("""
@@ -41,12 +43,10 @@ async def select_seats(connection: AsyncConnection, requested: dict[str, list[st
     rows = await result.fetchall()
     if len(rows) != len(pairs):
         raise APIError("validation_error", "A requested seat does not exist.")
-    if any(status != "available" for _, _, status in rows):
-        raise APIError("seat_unavailable", "A requested seat is unavailable.")
     assigned = {ticket_type: [] for ticket_type in requested}
     for ticket_type, label, _ in rows:
         assigned[ticket_type].append(label)
-    return assigned
+    return assigned, all(status == "available" for _, _, status in rows)
 
 
 async def available_seats(connection: AsyncConnection, ticket_type_id: str, limit: int) -> list[str]:

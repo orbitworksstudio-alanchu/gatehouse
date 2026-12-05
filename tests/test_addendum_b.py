@@ -316,7 +316,7 @@ async def test_seat_validation_map_order_cursor_and_replay(shop):
     assert_error(response, 400, "validation_error")
     reserved = await seated_type(client, path, owner, "Z9", "b-1", "A4", max_per_order=2)
     tt = reserved["id"]
-    general = (await new_ticket(client, path, owner))["id"]
+    general = (await new_ticket(client, path, owner, quantity=1))["id"]
     assert (reserved["seated"], reserved["quantity"], reserved["remaining"]) == (True, 3, 3)
     for patch in ({"quantity": 3}, {"seats": ["Z9"]}):
         assert_error(await client.patch(f"{tt_path}/{tt}", headers=headers(owner), json=patch), 400, "validation_error")
@@ -347,7 +347,9 @@ async def test_seat_validation_map_order_cursor_and_replay(shop):
     assert_error(await purchase(client, event, buyer, seat_line(tt, "A4", "Z9"), line(general)),
                  409, "seat_unavailable")
     await assert_seats(client, event, tt, **{"Z9": "held", "b-1": "held", "A4": "available"})
-    assert await counts(pool, event) == {tt: (2, 0, 3), general: (1, 0, 10)}
+    assert_error(await purchase(client, event, buyer, seat_line(tt, "UNKNOWN"), line(general)),
+                 400, "validation_error")
+    assert await counts(pool, event) == {tt: (2, 0, 3), general: (1, 0, 1)}
     assert (await cancel(client, order, buyer)).status_code == 200
     await assert_seats(client, event, tt, **{"Z9": "available", "b-1": "available", "A4": "available"})
     await reconcile(pool, event)

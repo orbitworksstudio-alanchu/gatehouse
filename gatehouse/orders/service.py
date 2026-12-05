@@ -52,19 +52,21 @@ async def create_order(
         return APIError("max_per_order_exceeded", "A ticket type exceeds its per-order limit.")
     if saved is not None:
         return APIError("idempotency_conflict", "This key has already been used for another request.")
+    try:
+        assigned, seats_available = await select_seats(connection, seats)
+    except APIError as error:
+        return error
     now = await database_now(connection)
     if any(not sales_open(event, ticket, now) for ticket in ticket_types.values()):
         return APIError("sales_closed", "Sales are closed for a requested ticket type.")
+    if not seats_available:
+        return APIError("seat_unavailable", "A requested seat is unavailable.")
     if any(
         quantity > ticket_types[ticket_id]["quantity"] - ticket_types[ticket_id]["held"] - ticket_types[ticket_id]["sold"]
         for ticket_id, quantity in quantities.items() if ticket_id not in seats
     ):
         return APIError("sold_out", "A requested ticket type has insufficient inventory.")
 
-    try:
-        assigned = await select_seats(connection, seats)
-    except APIError as error:
-        return error
     promo = None
     if promo_code is not None:
         try:
