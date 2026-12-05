@@ -87,7 +87,22 @@ async def test_lifecycle_visibility_and_tenant_boundaries(tenant):
     assert (await client.get("/api/events", params={"org": "unknown-slug"})).json() == {
         "items": [], "next_cursor": None,
     }
-    assert published in (await client.get("/api/events")).json()["items"]
+    discovered = []
+    cursors = set()
+    cursor = None
+    while True:
+        params = {"cursor": cursor} if cursor else {}
+        response = await client.get("/api/events", params=params)
+        assert response.status_code == 200
+        page = response.json()
+        discovered.extend(page["items"])
+        cursor = page["next_cursor"]
+        if cursor is None:
+            break
+        assert cursor not in cursors
+        cursors.add(cursor)
+    assert published in discovered
+    assert all(item["status"] == "published" for item in discovered)
     mismatch = f"/api/orgs/{other_org['id']}/events/{draft['id']}"
     assert_error(await client.get(mismatch, headers=headers(outsider)), 404, "not_found")
     assert_error(await client.get(detail, headers=headers(outsider)), 404, "not_found")
