@@ -469,6 +469,10 @@ The method follows [D19](../DECISIONS.md#d19--full-scale-benchmark-method-a10), 
 
 In both runs every p95 is below 500 ms. Across both runs, 28,000 timed requests produced 0 unexpected responses. After each run, every invariant check returned 0: inventory counters, payments, refunds against the ledger, over-refunds, refunded tickets not void, order and ticket status, live rows for cancelled events and duplicate ticket codes. The ledger API summary matched SQL: gross 21,435,000 cents in both runs, refunded 1,529,500 cents in run 2 and 1,536,000 in run 1. The seed randomizes refunds. At 50 clients none of the changed limits is reached by the benchmark routes, so the A10 differences reflect host load rather than the code change. This explanation was not isolated with a controlled A/B run.
 
+### Docker
+
+A fresh `git clone` of `105750d` was started in the isolated project `gatehouse-a121clone` with `up -d --build --wait`, using cached base layers. It reached health in 6.18 s, including the build. `GET /api/health` returned HTTP 200 `{"status":"ok"}`, both services reported healthy and a registration returned 201. `down -v` then removed the project and its volumes. The probe, test and benchmark projects were removed the same way. The default `gatehouse` project and older assignment resources were not touched.
+
 ### Limitations
 
 - The probe ran from the macOS host through Colima port forwarding, so its latencies include that forwarding.
