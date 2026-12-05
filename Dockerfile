@@ -24,4 +24,4 @@ USER 10001:10001
 CMD ["python", "-m", "pytest"]
 
 FROM postgres:16.16-alpine3.23@sha256:9cd3f3bf488bc5b8baa92709d87b7dfd903e6f479bddc87052ffc34adcedfa06 AS database
-COPY --chmod=0755 docker/init_app_role.sh /docker-entrypoint-initdb.d/10-gatehouse-app-role.sh
+COPY docker/init_app_role.sh /docker-entrypoint-initdb.d/10-gatehouse-app-role.sh
