@@ -58,10 +58,10 @@ In the table, `E` stands for `/api/orgs/{orgId}/events`.
 
 | Method and path | Access | Body | Success |
 | --- | --- | --- | --- |
-| `POST E` | Owner or staff | `title`, `description`, `timezone`, `starts_at_local`, `ends_at_local` | 201 `{event}` |
+| `POST E` | Owner or staff | `title`, `description`, `timezone`, `starts_at_local`, `ends_at_local`, optional `team_id` | 201 `{event}` |
 | `GET E` | Member | — | 200 `{items, next_cursor}` |
 | `GET E/{eventId}` | Member | — | 200 `{event, ticket_types}` |
-| `PATCH E/{eventId}` | Owner or staff | Any subset of event creation fields | 200 `{event}` |
+| `PATCH E/{eventId}` | Owner or staff | Any subset of event creation fields; changing `team_id` needs owner or lead of both teams | 200 `{event}` |
 | `POST E/{eventId}/publish` | Owner or staff | Empty body or empty JSON object | 200 `{event}` |
 | `POST E/{eventId}/ticket-types` | Owner or staff | `name`, `price_cents`, `quantity`, optional `max_per_order`, `sales_start`, `sales_end` | 201 `{ticket_type}` |
 | `PATCH E/{eventId}/ticket-types/{ttId}` | Owner or staff | Any subset of ticket-type creation fields | 200 `{ticket_type}` |
@@ -85,7 +85,7 @@ A ticket type accepts integer cents from 0 to 100,000,000, quantity from 1 to 1,
 | `GET /api/orders/{orderId}` | Buyer or event organization member | — | 200 `{order, tickets}` |
 | `GET /api/me/orders` | Buyer’s orders | `limit`, `cursor` | 200 `{items, next_cursor}` |
 | `GET /api/me/tickets` | Matching holder email | `limit`, `cursor` | 200 `{items, next_cursor}` |
-| `GET /api/orgs/{orgId}/orders` | Owner or staff | `limit`, `cursor` | 200 `{items, next_cursor}` |
+| `GET /api/orgs/{orgId}/orders` | Owner or staff (team staff: covered events) | `limit`, `cursor` | 200 `{items, next_cursor}` |
 
 Order creation combines duplicate lines before checking each per-order limit. It checks all requested lines against the published event, sales window and remaining inventory. Each order item records its quantity and original unit price in cents. A pending order includes an `expires_at` timestamp and an empty `tickets` array. The default hold lasts 600 seconds. Free orders are paid immediately.
 
@@ -99,8 +99,8 @@ Send 1–255 printable ASCII characters as the creation key. A matching key and 
 
 | Method and path | Access | Input | Success |
 | --- | --- | --- | --- |
-| `POST /api/orgs/{orgId}/orders/{orderId}/refunds` | Owner | `Idempotency-Key` header and `{"ticket_ids":["…"]}` | 201 `{refund, order}` |
-| `GET /api/orgs/{orgId}/ledger` | Owner | `limit`, `cursor` | 200 `{items, next_cursor, summary}` |
+| `POST /api/orgs/{orgId}/orders/{orderId}/refunds` | Owner, or lead of the order's event | `Idempotency-Key` header and `{"ticket_ids":["…"]}` | 201 `{refund, order}` |
+| `GET /api/orgs/{orgId}/ledger` | Owner (all entries) or team lead (entries for led events) | `limit`, `cursor` | 200 `{items, next_cursor, summary}` |
 | `POST /api/events/{eventId}/ticket-types/{ttId}/waitlist` | Signed in, published event | No body | 201 `{position}` |
 | `DELETE /api/events/{eventId}/ticket-types/{ttId}/waitlist` | Signed in | No body | 204 |
 | `GET /api/events/{eventId}/ticket-types/{ttId}/waitlist/me` | Signed in | — | 200 `{position}` or 404 |
@@ -135,7 +135,25 @@ CSV export streams all event tickets with columns `ticket_id,email,name,ticket_t
 
 Covers are limited to 5,242,880 file bytes and stored in PostgreSQL. The server detects and decodes PNG or JPEG from the bytes, up to 25 million total decoded pixels across at most 100 frames. Each upload replaces the previous image atomically. An event has `cover_url: null` until its first upload. Public retrieval returns the detected image type and returns `404 not_found` for a draft, cancelled, missing, or coverless event. Imports and covers enforce their file limits and a separate 64 KiB allowance for multipart framing and fields.
 
-The API records five transactional outbox topics for A07 delivery. See [the outbox contract](DECISIONS.md#d15--a07-outbox-contract).
+The API records five transactional outbox topics for webhook delivery. See [the outbox contract](DECISIONS.md#d15--a07-outbox-contract).
+
+## Teams (Addendum A)
+
+In this table, `T` stands for `/api/orgs/{orgId}/teams`.
+
+| Method and path | Access | Body | Success |
+| --- | --- | --- | --- |
+| `POST T` | Owner (root); lead of the parent or an ancestor (child) | `name`, optional `parent_team_id` | 201 `{team}` |
+| `GET T` | Member | `limit`, `cursor` | 200 `{items, next_cursor}` |
+| `PATCH T/{teamId}` | Owner | `name`, `parent_team_id` or both | 200 `{team}` |
+| `DELETE T/{teamId}` | Owner | Empty | 204 |
+| `GET T/{teamId}/members` | Member | `limit`, `cursor` | 200 `{items, next_cursor}`, each `{user, role}` |
+| `POST T/{teamId}/members` | Owner; lead of the team or an ancestor | `user_id`, `role` (`lead` or `member`) | 201 `{team_id, user, role}` |
+| `DELETE T/{teamId}/members/{userId}` | Owner; lead of the team or an ancestor | Empty | 204 |
+
+Team objects contain `id`, `org`, `name`, `parent_team_id` and `created_at`. Teams nest at most five levels deep (`400 team_too_deep`). A team cannot become its own ancestor (`400 team_cycle`), and a team with child teams or any event cannot be deleted (`409 team_not_empty`). Deleting a team removes its memberships. Removing a user from the organization removes all of their team memberships. A user can be in several teams with one role in each. Adding an existing member returns `409 already_member`. Only organization members can join a team. Leads can add only users who are already in a team of their led subtree, and only an owner can add someone's first team or remove their last one.
+
+Events carry `team_id` (null when unassigned) on every response. Staff in at least one team see and manage only unassigned events and events in their teams' subtrees. Everything else returns 404 and is filtered out of event, order, attendee and ledger lists. Staff in no team keep organization-wide access. Leads can also refund and view ledger entries for events in their led subtrees. Changing an event's team requires the owner role or leading both the current and the new team. Public routes and buyers' own orders and tickets are unaffected. [roles.md](roles.md) has the full matrix and [D16](DECISIONS.md#d16--teams-and-hierarchical-authorization-a07-addendum-a) has the design. Team-scoped webhooks are deferred to A08 ([D17](DECISIONS.md#d17--a08-webhook-authorization-interface)).
 
 ## Architecture
 
@@ -149,8 +167,9 @@ The API records five transactional outbox topics for A07 delivery. See [the outb
 | `gatehouse/orders/` | Acquisition, payment, settlement, ticket issuance, cancellation, expiry and the inventory release boundary |
 | `gatehouse/finance/` | Refunds, the organization ledger and coordinated event cancellation |
 | `gatehouse/waitlist/` | FIFO waitlist membership and in-transaction promotion |
+| `gatehouse/teams/` | Team hierarchy, team membership routes and the shared hierarchical authorization scope |
 | `gatehouse/identity/` | Authentication, membership, tenant visibility and permission rules |
 | `docker/` | Automatic random credentials and application database role |
 | `tests/` | Contract and PostgreSQL integration tests |
 
-Gatehouse is a modular monolith. The [engineering decisions](DECISIONS.md) describe shared authorization and PostgreSQL transaction conventions. The [requirements matrix](docs/REQUIREMENTS.md) connects A01 through A06 to implementation and checks. The [engineering log](docs/engineering-log.md) records observed acceptance results.
+Gatehouse is a modular monolith. The [engineering decisions](DECISIONS.md) describe shared authorization and PostgreSQL transaction conventions. The [requirements matrix](docs/REQUIREMENTS.md) connects A01 through A07 to implementation and checks. The [engineering log](docs/engineering-log.md) records observed acceptance results.

@@ -51,9 +51,14 @@ def require_active_event(event: dict) -> None:
 async def list_events(
     connection: AsyncConnection, limit: int, after: Position | None, *,
     organization_id: str | None = None, org_slug: str | None = None, published_only: bool = False,
+    visible_teams: list[str] | None = None,
 ) -> list[dict]:
     query = sql.SQL("SELECT * FROM events WHERE TRUE")
     args = []
+    if visible_teams is not None:
+        # Team-restricted staff see unassigned events and events of covered teams.
+        query += sql.SQL(" AND (team_id IS NULL OR team_id = ANY(%s))")
+        args.append(visible_teams)
     if published_only:
         query += sql.SQL(" AND status = 'published'")
     if organization_id is not None:
@@ -74,25 +79,29 @@ async def list_events(
         return await cursor.fetchall()
 
 
-async def create_event(connection: AsyncConnection, org_id: str, values: tuple) -> dict:
+async def create_event(
+    connection: AsyncConnection, org_id: str, values: tuple, team_id: str | None = None,
+) -> dict:
     require_transaction(connection)
     async with connection.cursor(row_factory=dict_row) as cursor:
         await cursor.execute("""
             INSERT INTO events (id, organization_id, title, description, timezone,
-                                starts_at_local, ends_at_local, starts_at, ends_at)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING *
-        """, (new_id(), org_id, *values))
+                                starts_at_local, ends_at_local, starts_at, ends_at, team_id)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING *
+        """, (new_id(), org_id, *values, team_id))
         return await cursor.fetchone()
 
 
-async def update_event(connection: AsyncConnection, event: dict, values: tuple) -> dict:
+async def update_event(connection: AsyncConnection, event: dict, values: tuple, team_id: str | None) -> dict:
+    """Call under the organization guard, after authorizing any team reassignment."""
     require_transaction(connection)
     async with connection.cursor(row_factory=dict_row) as cursor:
         await cursor.execute("""
             UPDATE events SET title = %s, description = %s, timezone = %s,
-                              starts_at_local = %s, ends_at_local = %s, starts_at = %s, ends_at = %s
+                              starts_at_local = %s, ends_at_local = %s, starts_at = %s, ends_at = %s,
+                              team_id = %s
             WHERE id = %s RETURNING *
-        """, (*values, event["id"]))
+        """, (*values, team_id, event["id"]))
         return await cursor.fetchone()
 
 

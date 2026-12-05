@@ -64,7 +64,7 @@ async def test_lifecycle_visibility_and_tenant_boundaries(tenant):
     other_detail, other = await new_event(client, path, staff)
     public = f"/api/events/{draft['id']}"
     assert draft == {
-        **EVENT, "id": draft["id"], "org": org["id"], "status": "draft", "cover_url": None,
+        **EVENT, "id": draft["id"], "org": org["id"], "status": "draft", "cover_url": None, "team_id": None,
         "starts_at_local": "2027-11-07T01:30:00", "ends_at_local": "2027-11-07T04:00:00",
         "starts_at": "2027-11-07T05:30:00Z", "ends_at": "2027-11-07T09:00:00Z",
     }

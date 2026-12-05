@@ -112,7 +112,7 @@ def public_event(event: dict) -> dict:
     return {
         **event_input(event), "id": event["id"], "org": event["organization_id"],
         "starts_at": event["starts_at"], "ends_at": event["ends_at"],
-        "status": event["status"], "cover_url": event["cover_url"],
+        "status": event["status"], "cover_url": event["cover_url"], "team_id": event["team_id"],
     }
 
 

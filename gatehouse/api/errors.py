@@ -13,7 +13,7 @@ from starlette.responses import JSONResponse
 CODES_BY_STATUS = {
     400: {
         "validation_error", "invalid_local_time", "invalid_card", "max_per_order_exceeded",
-        "unsupported_media_type",
+        "unsupported_media_type", "team_too_deep", "team_cycle",
     },
     401: {"unauthenticated"},
     402: {"payment_declined"},
@@ -24,6 +24,7 @@ CODES_BY_STATUS = {
         "event_cancelled", "quantity_below_sold", "sold_out", "sales_closed",
         "idempotency_conflict", "invalid_order_state", "already_refunded", "ticket_checked_in",
         "not_sold_out", "already_on_waitlist", "already_checked_in", "ticket_void",
+        "team_not_empty",
     },
     413: {"payload_too_large"},
     429: {"rate_limited"},

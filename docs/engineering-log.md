@@ -174,3 +174,43 @@ The probe ran through TCP in the local Linux arm64 Colima VM with four virtual C
 | Case-insensitive filter matching the final 200 tickets, 50 results | 7.68 ms | 149.34 ms | 150 | 0 |
 
 The runs used local, warm-cache arm64 containers. Organizer benchmark data, native amd64 execution and base-image advisory coverage remain outside this run. Historical check-ins can lack a timestamp if they predate migration 0006. CSV export holds a database cursor while streaming and inherits the connection and transaction timeouts. Raw evidence and the active native session snapshot are kept privately.
+
+## A07 — Teams and hierarchical authorization
+
+At 13:11 EST on December 5, local and private remote `main` matched at `fd7c2081d4f315c58ea1c17bb22cbc522695d4fa` and the checkout was clean. The inherited suite passed 193 of 193 cases on an isolated Compose project (`gatehouse-a07`) before any change. Claude Code (`claude-opus-5-5`) was the sole writer.
+
+Migration 0007 adds `teams`, `team_memberships` and `events.team_id`. `gatehouse/teams/access.py` provides one `TeamScope` that every private event, order, refund, ledger, attendee, CSV and cover route now uses. `gatehouse/teams/routes.py` implements the seven Addendum A endpoints. [D16](../DECISIONS.md#d16--teams-and-hierarchical-authorization-a07-addendum-a) records the design and interpretations. [D17](../DECISIONS.md#d17--a08-webhook-authorization-interface) records the webhook interface for A08.
+
+### Correctness and concurrency
+
+`tests/test_teams.py` has 22 cases, including parametrized trials. They run over TCP against PostgreSQL with a fixture containing two roots, a three-level branch, siblings, team-less staff, members, leads, a multi-team user, an outsider and a buyer. Coverage includes all seven endpoints, the visibility matrix on lists and details, 404 on all ten nested event routes for a hidden event, 403 for visible forbidden actions, reassignment rules, immediate effect of reparenting and reassignment, cursor reuse after a permission change, buyer access, lead refunds and the scoped ledger page and summary, and cross-tenant references.
+
+Races A–I hold the real organization row lock until every competing HTTP request is blocked on it, then assert persisted state:
+
+- A: reciprocal reparenting produced one 200 and one `team_cycle`, with exactly one root remaining.
+- B: a subtree move and a deeper child creation, each valid alone, left at most five levels. One request returned `team_too_deep`.
+- C: two lead removals of a user's last two teams, over two trials, returned one 204 and one 403. One membership remained.
+- D: organization removal raced two team additions and left zero team memberships for the removed user.
+- E: team deletion raced child creation and event assignment. The outcomes were `[204, 404]` or `[2xx, 409]` with no dangling references.
+- F: event reassignment raced a covered staff edit. The edit committed only if it serialized first, otherwise it returned 404.
+- G: lead removal raced a refund over two trials. A refund committed only before the removal, otherwise 403 with no refund row, and finance reconciled.
+- H: event movement and team reparenting raced lead refunds and child-team creation. Outcomes matched lock order, a later retry was 404 and finance reconciled.
+- I: ten buyers paid on a team event and 40 overlapping scans by a team member produced 20 check-ins and 20 `already_checked_in`, with 20 sold units and no holds.
+
+The team suite passed 22 of 22 in three consecutive runs. The full suite passed 213 of 213 (193 inherited and 20 new) before the reparenting race was added. The only inherited test change adds `team_id: null` to an exact event-shape assertion, as Addendum A requires.
+
+During development, one membership test assertion was wrong: it removed a membership that an earlier corrected step never created. The fixture was fixed. No application defect was observed in the new tests.
+
+### Preliminary performance
+
+The probe ran through TCP against `api:8080` in the local Colima arm64 VM. Each run used one organization with 230 teams (five roots, five levels), 2,001 published events (10% unassigned), 5,000 paid orders with 5,000 payment ledger rows over 500 events, and one lead-scoped event with 10,000 complimentary tickets. The restricted member covered 61 teams. Each route ran 20 serial requests, a 10-client warm-up and three 50-client waves. Times are nearest-rank p95.
+
+| Route | Serial p95 | 50-client p95 | Timed requests | Errors |
+| --- | ---: | ---: | ---: | ---: |
+| Organization events, team member (restricted) | 5.48 ms | 107.26 ms | 150 | 0 |
+| Organization events, owner | 3.84 ms | 154.78 ms | 150 | 0 |
+| Organization orders, team member (restricted) | 10.57 ms | 119.48 ms | 150 | 0 |
+| Ledger, lead-scoped | 10.11 ms | 146.72 ms | 150 | 0 |
+| Attendees, lead | 4.35 ms | 107.09 ms | 150 | 0 |
+
+The first probe ran immediately after the bulk SQL seed, before PostgreSQL had analyzed the new rows. The restricted order list measured 34.01 ms serial and 1,386.64 ms at 50 clients. The same query later executed in 0.29 ms (`EXPLAIN ANALYZE`, nested loop over `orders_org_page` with memoized event lookups) and about 4 ms over HTTP. The table above was rerun after explicit `ANALYZE`. Scope resolution is one recursive query per request, and every list filters in SQL before `LIMIT`. These are local preliminary results, not official benchmark compliance.

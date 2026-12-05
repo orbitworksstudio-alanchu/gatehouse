@@ -129,6 +129,7 @@ async def tickets_for_order(connection: AsyncConnection, order_id: str) -> list[
 async def page_rows(
     connection: AsyncConnection, limit: int, after: Position | None, *,
     buyer_id: str | None = None, organization_id: str | None = None, holder_email: str | None = None,
+    visible_teams: list[str] | None = None,
 ) -> list[dict]:
     if holder_email is not None:
         statement, scope = sql.SQL("SELECT * FROM tickets WHERE holder_email = %s"), holder_email
@@ -137,6 +138,11 @@ async def page_rows(
     else:
         statement, scope = sql.SQL("SELECT * FROM orders WHERE user_id = %s"), buyer_id
     args = [scope]
+    if organization_id is not None and visible_teams is not None:
+        # Team-restricted staff list orders only for unassigned and covered events.
+        statement += sql.SQL(""" AND event_id IN (
+            SELECT id FROM events WHERE organization_id = %s AND (team_id IS NULL OR team_id = ANY(%s)))""")
+        args.extend((organization_id, visible_teams))
     if after is not None:
         statement += sql.SQL(" AND (created_at, id) > (%s, %s)")
         args.extend((after.created_at, after.resource_id))

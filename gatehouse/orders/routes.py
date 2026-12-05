@@ -12,10 +12,11 @@ from gatehouse.db.idempotency import require_key
 from gatehouse.db.transactions import transaction
 from gatehouse.events.store import require_event
 from gatehouse.identity.auth import Principal, authenticate
-from gatehouse.identity.organizations import organization_role, require_org_access
-from gatehouse.identity.permissions import OrderAction, OrgAction, require_order_access, require_org_permission
+from gatehouse.identity.organizations import organization_role
+from gatehouse.identity.permissions import OrderAction, OrgAction, require_order_access
 from gatehouse.orders import service, store
 from gatehouse.orders.models import OrderInput, PayInput, public_order, public_ticket
+from gatehouse.teams.access import event_team, org_scope, team_scope
 
 router = APIRouter(prefix="/api")
 SUCCESS_CARD = "4242424242424242"
@@ -29,6 +30,11 @@ async def visible_order(
     role = None
     if order["user_id"] != principal.user_id:
         role = await organization_role(connection, order["organization_id"], principal.user_id)
+        if role is not None:
+            scope = await team_scope(connection, order["organization_id"], principal.user_id, role)
+            if not scope.sees(await event_team(connection, order["event_id"])):
+                # Another buyer's order for an event outside the caller's teams is invisible.
+                role = None
     require_order_access(actor_id=principal.user_id, buyer_id=order["user_id"], tenant_role=role, action=action)
     return order
 
@@ -105,12 +111,15 @@ async def order_page(
     scope = CursorScope(resource, organization_id, {"caller": principal.user_id})
     async with transaction(request.app.state.pool) as connection:
         await connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        visible_teams = None
         if organization_id is not None:
-            org = await require_org_access(connection, organization_id, principal.user_id)
-            require_org_permission(org.role, OrgAction.VIEW_ORDERS)
+            access = await org_scope(connection, organization_id, principal.user_id)
+            access.require_action(OrgAction.VIEW_ORDERS, None)
+            visible_teams = access.visible_teams()
         limit, after = page_inputs(request, scope)
         rows = await store.page_rows(
             connection, limit, after, buyer_id=principal.user_id, organization_id=organization_id,
+            visible_teams=visible_teams,
         )
         page = make_page(rows, limit, row_position, request.app.state.cursors, scope)
         items = await store.order_items(connection, [row["id"] for row in page["items"]])

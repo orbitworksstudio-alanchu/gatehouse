@@ -23,6 +23,7 @@ from gatehouse.identity.auth import PasswordWork
 from gatehouse.identity.routes import router as identity_router
 from gatehouse.orders.expiry import run_expiry
 from gatehouse.orders.routes import router as orders_router
+from gatehouse.teams.routes import router as teams_router
 from gatehouse.waitlist import service as waitlist
 from gatehouse.waitlist.routes import router as waitlist_router
 
@@ -89,6 +90,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(waitlist_router)
     app.include_router(attendees_router)
     app.include_router(covers_router)
+    app.include_router(teams_router)
     return app
 
 

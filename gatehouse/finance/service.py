@@ -175,22 +175,38 @@ async def cancel_event(connection: AsyncConnection, event: dict) -> dict:
     return cancelled
 
 
+LED_ENTRIES = """ AND order_id IN (
+    SELECT o.id FROM orders o JOIN events e ON e.id = o.event_id
+    WHERE e.organization_id = %(org)s AND e.team_id = ANY(%(teams)s))"""
+
+
 async def ledger_page(
-    connection: AsyncConnection, organization_id: str, limit: int, after: Position | None,
+    connection: AsyncConnection, organization_id: str, limit: int, after: Position | None, *,
+    led_teams: list[str] | None = None,
 ) -> tuple[list[dict], dict]:
-    """Run inside one REPEATABLE READ snapshot so the page and summary agree."""
+    """Run inside one REPEATABLE READ snapshot so the page and summary agree.
+
+    `led_teams=None` is the owner's whole ledger. Otherwise both the page and the summary contain
+    only entries for events currently assigned to one of those teams.
+    """
+    scoped = LED_ENTRIES if led_teams is not None else ""
+    args = {
+        "org": organization_id, "teams": led_teams, "limit": limit + 1,
+        "after_time": after.created_at if after else None, "after_id": after.resource_id if after else "",
+    }
     async with connection.cursor(row_factory=dict_row) as cursor:
         await cursor.execute("""
             SELECT id, organization_id, order_id, type, amount_cents, created_at FROM ledger_entries
-            WHERE organization_id = %s
-              AND (created_at, id) > (COALESCE(%s::timestamptz, '-infinity'), %s)
-            ORDER BY created_at, id LIMIT %s
-        """, (organization_id, after.created_at if after else None, after.resource_id if after else "", limit + 1))
+            WHERE organization_id = %(org)s
+              AND (created_at, id) > (COALESCE(%(after_time)s::timestamptz, '-infinity'), %(after_id)s)
+        """ + scoped + """
+            ORDER BY created_at, id LIMIT %(limit)s
+        """, args)
         rows = await cursor.fetchall()
     result = await connection.execute("""
         SELECT COALESCE(sum(amount_cents) FILTER (WHERE type = 'payment'), 0),
                COALESCE(sum(amount_cents) FILTER (WHERE type = 'refund'), 0)
-        FROM ledger_entries WHERE organization_id = %s
-    """, (organization_id,))
+        FROM ledger_entries WHERE organization_id = %(org)s
+    """ + scoped, args)
     gross, refunded = await result.fetchone()
     return rows, {"gross_cents": int(gross), "refunded_cents": int(refunded), "net_cents": int(gross - refunded)}

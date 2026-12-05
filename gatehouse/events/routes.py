@@ -12,11 +12,12 @@ from gatehouse.api.pagination import CursorScope, Position, make_page, page_inpu
 from gatehouse.api.serialization import json_response
 from gatehouse.db.transactions import transaction
 from gatehouse.events import models, store
-from gatehouse.events.access import require_event_access
+from gatehouse.events.access import event_access
 from gatehouse.identity.auth import authenticate
-from gatehouse.identity.organizations import lock_org_access, require_org_access
-from gatehouse.identity.permissions import OrgAction, not_found, require_org_permission, require_published_event
+from gatehouse.identity.permissions import OrgAction, forbidden, not_found, require_published_event
 from gatehouse.orders.expiry import expire_event_orders, has_overdue_orders
+from gatehouse.teams.access import org_scope
+from gatehouse.teams.store import body_team
 from gatehouse.waitlist.service import promote_waitlist
 
 router = APIRouter(prefix="/api")
@@ -30,19 +31,20 @@ async def event_write(
     principal = await authenticate(request)
     pool = request.app.state.pool
     async with pool.connection() as connection:
-        await require_event_access(connection, org_id, principal.user_id, action,
-                                   event_id=event_id, ticket_type_id=ticket_type_id)
+        await event_access(connection, org_id, principal.user_id, action,
+                           event_id=event_id, ticket_type_id=ticket_type_id)
     body = await read_body(request, max_bytes=DEFAULT_BODY_BYTES)
     async with transaction(pool) as connection:
-        event = await require_event_access(connection, org_id, principal.user_id, action,
-                                           event_id=event_id, for_update=True)
+        # The organization guard keeps team scope and event assignment stable until commit.
+        scope, event = await event_access(connection, org_id, principal.user_id, action,
+                                          event_id=event_id, for_update=True)
         ticket = None
         if ticket_type_id is not None:
             types = await expire_event_orders(connection, event, requested_types={ticket_type_id})
             ticket = types.get(ticket_type_id)
             if ticket is None:
                 raise not_found()
-        yield connection, event, ticket, body
+        yield connection, scope, event, ticket, body
 
 
 def write_data(request: Request, body: bytearray, previous: dict | None = None) -> object:
@@ -50,6 +52,13 @@ def write_data(request: Request, body: bytearray, previous: dict | None = None) 
     data = decode_json(body)
     if previous is not None and isinstance(data, dict):
         return {**previous, **data}
+    return data
+
+
+def without_team(data: object) -> object:
+    """Remove the separately authorized team reference before validating event fields."""
+    if isinstance(data, dict):
+        return {key: value for key, value in data.items() if key != "team_id"}
     return data
 
 
@@ -75,8 +84,13 @@ def event_detail(event: dict, tickets: list[dict]) -> JSONResponse:
 
 @router.post("/orgs/{orgId}/events")
 async def create_event(request: Request, orgId: str) -> JSONResponse:
-    async with event_write(request, orgId, OrgAction.EDIT_EVENTS) as (connection, _, _, body):
-        event = await store.create_event(connection, orgId, models.event_values(write_data(request, body)))
+    async with event_write(request, orgId, OrgAction.EDIT_EVENTS) as (connection, scope, _, _, body):
+        data = write_data(request, body)
+        _, team_id = await body_team(connection, orgId, data)
+        if not scope.sees(team_id):
+            # Staff in teams may only create events they would cover.
+            raise forbidden()
+        event = await store.create_event(connection, orgId, models.event_values(without_team(data)), team_id)
     return json_response({"event": models.public_event(event)}, status_code=201)
 
 
@@ -86,10 +100,11 @@ async def organization_events(request: Request, orgId: str) -> JSONResponse:
     scope = CursorScope("organization_events", orgId, {"caller": principal.user_id})
     async with transaction(request.app.state.pool) as connection:
         await connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-        org = await require_org_access(connection, orgId, principal.user_id)
-        require_org_permission(org.role, OrgAction.VIEW_EVENTS)
+        access = await org_scope(connection, orgId, principal.user_id)
+        access.require_action(OrgAction.VIEW_EVENTS, None)
         limit, after = page_inputs(request, scope)
-        rows = await store.list_events(connection, limit, after, organization_id=orgId)
+        rows = await store.list_events(connection, limit, after, organization_id=orgId,
+                                       visible_teams=access.visible_teams())
     return event_page(request, scope, limit, rows)
 
 
@@ -101,16 +116,27 @@ async def organization_event(request: Request, orgId: str, eventId: str) -> JSON
 
 @router.patch("/orgs/{orgId}/events/{eventId}")
 async def update_event(request: Request, orgId: str, eventId: str) -> JSONResponse:
-    async with event_write(request, orgId, OrgAction.EDIT_EVENTS, event_id=eventId) as (connection, event, _, body):
-        values = models.event_values(write_data(request, body, models.event_input(event)), previous=event)
+    async with event_write(request, orgId, OrgAction.EDIT_EVENTS, event_id=eventId) as (connection, scope, event, _, body):
+        data = write_data(request, body)
+        present, team_id = await body_team(connection, orgId, data)
+        if not present:
+            team_id = event["team_id"]
+        elif team_id != event["team_id"] and not (
+            scope.owner or (scope.leads(event["team_id"]) and scope.leads(team_id))
+        ):
+            # Reassignment needs the owner role or leading both teams. Nobody leads "no team".
+            raise forbidden()
+        if isinstance(data, dict):
+            data = {**models.event_input(event), **without_team(data)}
+        values = models.event_values(data, previous=event)
         store.require_active_event(event)
-        updated = await store.update_event(connection, event, values)
+        updated = await store.update_event(connection, event, values, team_id)
     return json_response({"event": models.public_event(updated)})
 
 
 @router.post("/orgs/{orgId}/events/{eventId}/publish")
 async def publish_event(request: Request, orgId: str, eventId: str) -> JSONResponse:
-    async with event_write(request, orgId, OrgAction.PUBLISH_EVENTS, event_id=eventId) as (connection, event, _, body):
+    async with event_write(request, orgId, OrgAction.PUBLISH_EVENTS, event_id=eventId) as (connection, _, event, _, body):
         require_empty_body(request, body, "Publication accepts no request fields.")
         updated = await store.publish_event(connection, event)
     return json_response({"event": models.public_event(updated)})
@@ -118,7 +144,7 @@ async def publish_event(request: Request, orgId: str, eventId: str) -> JSONRespo
 
 @router.post("/orgs/{orgId}/events/{eventId}/ticket-types")
 async def create_ticket_type(request: Request, orgId: str, eventId: str) -> JSONResponse:
-    async with event_write(request, orgId, OrgAction.EDIT_TICKET_TYPES, event_id=eventId) as (connection, event, _, body):
+    async with event_write(request, orgId, OrgAction.EDIT_TICKET_TYPES, event_id=eventId) as (connection, _, event, _, body):
         values = models.ticket_values(write_data(request, body))
         ticket = await store.create_ticket_type(connection, event, values)
     return json_response({"ticket_type": models.public_ticket_type(ticket)}, status_code=201)
@@ -128,7 +154,7 @@ async def create_ticket_type(request: Request, orgId: str, eventId: str) -> JSON
 async def update_ticket_type(request: Request, orgId: str, eventId: str, ttId: str) -> JSONResponse:
     async with event_write(
         request, orgId, OrgAction.EDIT_TICKET_TYPES, event_id=eventId, ticket_type_id=ttId,
-    ) as (connection, event, ticket, body):
+    ) as (connection, _, event, ticket, body):
         values = models.ticket_values(write_data(request, body, models.ticket_input(ticket)))
         conflict = None
         try:
@@ -166,10 +192,13 @@ async def inventory_detail(
     pool = request.app.state.pool
     async with transaction(pool) as connection:
         await connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        access = None
         if org_id is not None:
-            org = await require_org_access(connection, org_id, actor_id)
-            require_org_permission(org.role, OrgAction.VIEW_EVENTS)
+            access = await org_scope(connection, org_id, actor_id)
         event = await store.require_event(connection, event_id, organization_id=org_id, published_only=org_id is None)
+        if access is not None:
+            access.require_visible(event["team_id"])
+            access.require_action(OrgAction.VIEW_EVENTS, event["team_id"])
         overdue = await has_overdue_orders(connection, event_id)
         if not overdue:
             tickets = await store.list_ticket_types(connection, event_id)
@@ -179,11 +208,13 @@ async def inventory_detail(
     # Only stale snapshots take the write path. Recheck access before releasing holds.
     async with transaction(pool) as connection:
         if org_id is not None:
-            org = await lock_org_access(connection, org_id, actor_id)
-            require_org_permission(org.role, OrgAction.VIEW_EVENTS)
+            access = await org_scope(connection, org_id, actor_id, lock=True)
         event = await store.lock_event_for_write(connection, event["organization_id"], event_id)
         if org_id is None:
             require_published_event(published=event["status"] == "published")
+        else:
+            access.require_visible(event["team_id"])
+            access.require_action(OrgAction.VIEW_EVENTS, event["team_id"])
         await expire_event_orders(connection, event)
         tickets = await store.list_ticket_types(connection, event_id)
     return event_detail(event, tickets)
