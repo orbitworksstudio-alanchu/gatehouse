@@ -1,9 +1,9 @@
 import asyncio
 import os
 
+import httpx
 import pytest
-from fastapi.testclient import TestClient
-from psycopg.errors import CheckViolation, SyntaxError
+from psycopg.errors import CheckViolation, DivisionByZero
 
 from gatehouse.config import Settings
 from gatehouse.db.migrate import MIGRATIONS, migrate
@@ -24,11 +24,15 @@ async def fetch_one(pool, statement, parameters=()):
         return await result.fetchone()
 
 
-def test_actual_health():
-    with TestClient(create_app()) as client:
-        response = client.get("/api/health")
-        assert response.status_code == 200
-        assert response.content == b'{"status":"ok"}'
+@pytest.mark.anyio
+async def test_actual_health():
+    app = create_app()
+    transport = httpx.ASGITransport(app=app)
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            response = await client.get("/api/health")
+            assert response.status_code == 200
+            assert response.content == b'{"status":"ok"}'
 
 
 def test_migrations_are_repeatable_checksum_bound_and_atomic(tmp_path):
@@ -49,9 +53,9 @@ def test_migrations_are_repeatable_checksum_bound_and_atomic(tmp_path):
 
             migration_file.write_bytes((MIGRATIONS / first.name).read_bytes())
             (tmp_path / "0002_test_failure.sql").write_text(
-                "CREATE TABLE a01_failed_migration_probe (id integer);\nSELECT FROM;"
+                "CREATE TABLE a01_failed_migration_probe (id integer);\nSELECT 1 / 0;"
             )
-            with pytest.raises(SyntaxError):
+            with pytest.raises(DivisionByZero):
                 await migrate(pool, tmp_path)
             assert await fetch_one(pool, "SELECT to_regclass('a01_failed_migration_probe')") == (None,)
             assert await fetch_one(pool, "SELECT count(*) FROM schema_migrations") == (1,)

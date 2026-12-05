@@ -1,8 +1,8 @@
 from datetime import UTC, datetime, timedelta, timezone
 
+import httpx
 import pytest
 from fastapi import FastAPI, Query, Request
-from fastapi.testclient import TestClient
 from pydantic import BaseModel
 
 from gatehouse.api.errors import APIError, register_error_handlers
@@ -11,12 +11,15 @@ from gatehouse.api.serialization import json_response, utc_iso
 from gatehouse.main import create_app
 
 
+pytestmark = pytest.mark.anyio
+
+
 class Example(StrictRequest):
     quantity: int
 
 
 @pytest.fixture
-def client():
+async def client():
     app = FastAPI()
     register_error_handlers(app)
 
@@ -42,7 +45,8 @@ def client():
     async def unexpected():
         raise RuntimeError("diagnostic details")
 
-    with TestClient(app, raise_server_exceptions=False) as test_client:
+    transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as test_client:
         yield test_client
 
 
@@ -71,8 +75,8 @@ def assert_error(response, status, code):
         b'{}',
     ],
 )
-def test_invalid_input_is_400(client, body):
-    response = client.post("/test", content=body, headers={"content-type": "application/json"})
+async def test_invalid_input_is_400(client, body):
+    response = await client.post("/test", content=body, headers={"content-type": "application/json"})
     assert_error(response, 400, "validation_error")
 
 
@@ -84,38 +88,39 @@ def test_invalid_input_is_400(client, body):
         ("disallowed", 403, "forbidden"),
     ],
 )
-def test_gates_precede_body_validation(client, stage, status, code):
-    response = client.post(
+async def test_gates_precede_body_validation(client, stage, status, code):
+    response = await client.post(
         "/test", content=b"x" * 65, headers={"x-test-stage": stage, "content-type": "application/json"}
     )
     assert_error(response, status, code)
 
 
-def test_media_size_and_conflict(client):
-    assert_error(client.post("/test", content=b"{}"), 400, "unsupported_media_type")
+async def test_media_size_and_conflict(client):
+    assert_error(await client.post("/test", content=b"{}"), 400, "unsupported_media_type")
 
-    def chunks():
+    async def chunks():
         yield b" " * 40
         yield b" " * 25
 
-    oversize = client.post("/test", content=chunks(), headers={"content-type": "application/json"})
+    oversize = await client.post("/test", content=chunks(), headers={"content-type": "application/json"})
     assert_error(oversize, 413, "payload_too_large")
-    assert_error(client.post("/test", json={"quantity": 0}), 409, "sold_out")
-    assert client.post("/test", json={"quantity": 1}).json() == {"quantity": 1}
+    assert_error(await client.post("/test", json={"quantity": 0}), 409, "sold_out")
+    assert (await client.post("/test", json={"quantity": 1})).json() == {"quantity": 1}
 
 
-def test_framework_validation_and_sanitized_exception(client):
-    assert_error(client.get("/typed-query?count=NaN"), 400, "validation_error")
-    response = client.get("/unexpected")
+async def test_framework_validation_and_sanitized_exception(client):
+    assert_error(await client.get("/typed-query?count=NaN"), 400, "validation_error")
+    response = await client.get("/unexpected")
     assert_error(response, 500, "internal_error")
     assert "diagnostic details" not in response.text
 
 
-def test_production_router_only_exposes_health():
-    client = TestClient(create_app())
-    for path in ("/", "/docs", "/openapi.json", "/api/health/", "/api/orders"):
-        assert_error(client.get(path), 404, "not_found")
-    assert_error(client.post("/api/health"), 404, "not_found")
+async def test_production_router_only_exposes_health():
+    transport = httpx.ASGITransport(app=create_app())
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        for path in ("/", "/docs", "/openapi.json", "/api/health/", "/api/orders"):
+            assert_error(await client.get(path), 404, "not_found")
+        assert_error(await client.post("/api/health"), 404, "not_found")
 
 
 def test_utc_serialization_handles_nested_models_and_dicts():
