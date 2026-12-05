@@ -13,6 +13,7 @@ from gatehouse.api.serialization import json_response
 from gatehouse.config import Settings
 from gatehouse.db.migrate import migrate
 from gatehouse.db.transactions import make_pool
+from gatehouse.events.routes import router as events_router
 from gatehouse.identity.auth import PasswordWork
 from gatehouse.identity.routes import router as identity_router
 
@@ -65,6 +66,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     register_error_handlers(app)
     app.include_router(router)
     app.include_router(identity_router)
+    app.include_router(events_router)
     return app
 
 

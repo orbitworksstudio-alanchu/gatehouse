@@ -12,6 +12,7 @@ from typing import Any, TypeVar
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from starlette.requests import Request
 
 from gatehouse.api.errors import APIError
 from gatehouse.api.serialization import utc_iso
@@ -92,3 +93,15 @@ def make_page(
     visible = rows[:limit]
     next_cursor = codec.encode(position(visible[-1]), scope) if len(rows) > limit else None
     return {"items": list(visible), "next_cursor": next_cursor}
+
+
+def page_inputs(
+    request: Request, scope: CursorScope, *, filter_names: frozenset[str] = frozenset(),
+) -> tuple[int, Position | None]:
+    params = request.query_params
+    if set(params) - {"cursor", "limit"} - filter_names or len(params.multi_items()) != len(params):
+        raise APIError("validation_error", "Invalid pagination parameters.")
+    limit = parse_limit(params.get("limit"))
+    cursor = params.get("cursor")
+    after = request.app.state.cursors.decode(cursor, scope) if cursor is not None else None
+    return limit, after

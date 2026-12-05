@@ -46,3 +46,18 @@ The starting revision was `3bcb03af1cb7a14de49eb8f5beb2ea0887858f03`. One Codex 
 The first concurrency run showed that waiting login transactions could consume all pool connections. A process-level budget now reserves capacity for other requests, while PostgreSQL still serializes the same email. The first suite also caught a test SQL wildcard error, which was fixed by binding the pattern as a parameter. The A01 migration test now checks the complete migration prefix and injects a failing migration after its current end.
 
 The startup measurements use cached image layers. Base-image advisory coverage and production-scale or native amd64 performance were outside the recorded checks. The private session evidence contains the supplied brief, native session record and verification logs.
+
+## 2026-12-05 — A03 events and inventory
+
+Local and remote `main` both started at `755a9d79ee06da71a63534f5212895db3a190f52` with a clean working tree. One Codex writer used `gpt-6.2-sol` at medium effort, verified from native turn metadata.
+
+| Check | Observed result |
+| --- | --- |
+| Event API and regression | All 105 PostgreSQL-backed tests passed in 9.15 s, including 41 A03 tests and all 64 inherited tests. All nine routes were exercised. Coverage includes tenant isolation, cancellation fixtures, DST gaps and folds, ticket validation, pagination and error envelopes. |
+| Overlap and constraints | PostgreSQL barriers confirmed overlapping publication and ticket PATCH requests, a quantity edit waiting on the event lock while a hold commits, and writes waiting during membership removal. Both disjoint edits survived. An edit below held plus sold returned 409, the raw database constraint rejected an invalid quantity, and both stale membership writes returned 404. |
+| In-place upgrade | A02 ran on an isolated database before the update. Migration 0003 applied and the prior user, bearer session, organization and owner membership remained accessible. |
+| Fresh Compose and restart | Exact `docker compose up` reached health in 3.711 s on Linux arm64 with cached build layers. A published event and ticket type remained identical after restart. |
+| Dependency audit | `pip-audit` 2.10.1 reported no known vulnerabilities in the two existing Python lockfiles. |
+| Public read probe | A local fixture of 56 published events, with up to 50 simultaneous clients, ran three waves of mixed list and detail requests. At 50 clients, list p95 was 53.56 ms and detail p95 was 57.27 ms, with zero errors across 150 requests. |
+
+During review, changed non-temporal PATCH operations to preserve stored UTC instants across timezone-data updates. Accepted an empty JSON object for publication alongside a bodyless request, and adjusted the regression to exercise malformed JSON with the JSON media type and to distinguish the unsupported-media response. The public read probe uses a small local dataset and cached images. The prescribed competition workload, coordinated cancellation, orders, payments, refunds, expiry, waitlist promotion and cover storage have separate acceptance work. D08 and D09 record the downstream inventory and request contracts.

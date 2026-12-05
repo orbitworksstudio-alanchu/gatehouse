@@ -45,3 +45,31 @@ For private resources, resolve the caller first and use `require_org_access(conn
 Every existing-organization membership write takes the same organization row lock through `lock_org_access` within a READ COMMITTED transaction. This helper re-reads the actor's membership after acquiring the lock. Resolve the target and authorize the action again before parsing buffered fields and writing. Within the lock, demotion and deletion of an owner verify another owner exists. Creation inserts the organization and first owner in one transaction. Downstream writes that depend on a stable role take the organization lock before the event lock and any descendant rows, then recheck the relevant resource and permission. Receive request bodies outside write locks.
 
 Membership target lookup for PATCH and DELETE precedes the owner action check when the organization is visible. An owner adding a member receives 404 for an unknown email before any independent role or extra-field validation. Account lookup in the add-member flow is available only after owner authorization. Member-list visibility and the page query share a read-only snapshot. Cursor encryption binds both lists to the caller and resource type, and binds member lists to the organization ID.
+
+## D07 — Event dates, visibility and discovery
+
+Events store the IANA zone, both original wall times at database timestamp precision, and both derived UTC instants. Resolve local times by converting each fold to UTC and back to the zone, keeping candidates that reproduce the requested wall time. Choose the earliest UTC candidate, or return `400 invalid_local_time` when there is none. A timezone-only PATCH reinterprets both existing wall times in the new zone. A change to either local time or the zone validates the complete resulting interval. A title or description change preserves the stored dates and UTC instants.
+
+Private reads use one read-only snapshot for membership, event and ticket types. Writes recheck membership under the A02 organization guard. Public reads select published events only. Detail reads resolve the event and its ticket types in one snapshot. The event lists use indexed keysets on creation time and ID, with tenant indexes for private and organization-filtered public queries. Publication needs an existing ticket type and leaves an already published event unchanged. A cancelled event is private and rejects event and ticket-type mutations. Cancellation is assigned to A05. Cover storage is assigned to A06.
+
+## D08 — Inventory contract for A04 and A05
+
+Each `ticket_types` row holds configured capacity and current `held` and `sold` counts. PostgreSQL checks that both counters are nonnegative and together fit within quantity. Availability is derived as `quantity - held - sold`. Use `bigint` for prices and downstream monetary totals. Future order data must store the state and allocation quantities that justify each counter transition. A transition and its order, ticket, ledger and outbox mutations belong to the same transaction.
+
+Use `events.store.require_event` to resolve the actual tenant. Use `lock_org_access` first for tenant-authorized management writes. Use `events.store.lock_event_for_write` to acquire the existing event advisory lock and then the event row. Recheck state and authorization using locked data. Fetch ticket-type rows with `require_ticket_type(..., for_update=True)` in ascending ID order, followed by orders and then dependent rows as specified in D03. Public acquisition does not need an organization membership guard. A worker must use the same hierarchy, including releasing any preliminary claim transaction before locking the event.
+
+`events.store.adjust_inventory` applies guarded signed deltas to one locked ticket type. A false return means no update occurred. The caller must reject or roll back the transition and its associated writes. Call `sales_open(event, ticket, now)` with an aware authoritative time after locks are acquired. The start bound is inclusive and both sales end and event start are exclusive. Check lifecycle and authorizations separately.
+
+| Future transition | Held delta | Sold delta |
+| --- | ---: | ---: |
+| Create pending hold for n tickets | +n | 0 |
+| Convert a pending hold to paid tickets | −n | +n |
+| Issue n complimentary tickets directly | 0 | +n |
+| Expire or cancel a pending hold | −n | 0 |
+| Release n refunded or voided sold tickets | 0 | −n |
+
+Each delta must happen once per persisted source transition, including on retries and races with expiry. On a release that makes tickets available for sale, process eligible waitlist entries in organizer-defined order under the same event lock. Allocate promoted holds in the releasing transaction before commit so a public purchaser cannot claim the released capacity first. If any promotion delivery happens asynchronously, commit its reservation and outbox entry in that transaction. Order, payment, refund, expiry and waitlist workflows and their end-to-end tests are assigned downstream. A03 verifies the locks, guarded counters and quantity reduction with local fixtures.
+
+## D09 — Request limits for downstream routes
+
+The shared JSON stream budget is 1 MiB, and identity routes use 16 KiB. The JSON reader counts the actual stream bytes and requires application/json. A04 should apply its order schema and verify the maximal official order request fits its chosen route-specific bound. CSV and cover routes need their own media handling and official size limits, including any multipart overhead, with streaming byte enforcement before write locks. Keep authentication and tenant visibility checks ahead of media decoding and domain validation. The organizer's downstream contracts determine concrete limits.

@@ -9,7 +9,7 @@ from starlette.responses import JSONResponse, Response
 
 from gatehouse.api.errors import APIError
 from gatehouse.api.input import decode_json, parse_json, read_body, require_json_media_type, validate_fields
-from gatehouse.api.pagination import CursorScope, Position, make_page, parse_limit
+from gatehouse.api.pagination import CursorScope, Position, make_page, page_inputs
 from gatehouse.api.serialization import json_response
 from gatehouse.db.transactions import transaction
 from gatehouse.identity import auth, organizations as orgs
@@ -20,16 +20,6 @@ from gatehouse.identity.models import (
 
 router = APIRouter(prefix="/api")
 BODY_LIMIT = 16 * 1024
-
-
-def _page_inputs(request: Request, scope: CursorScope) -> tuple[int, Position | None]:
-    params = request.query_params
-    if set(params) - {"cursor", "limit"} or len(params.multi_items()) != len(params):
-        raise APIError("validation_error", "Invalid pagination parameters.")
-    limit = parse_limit(params.get("limit"))
-    cursor = params.get("cursor")
-    after = request.app.state.cursors.decode(cursor, scope) if cursor is not None else None
-    return limit, after
 
 
 def _target_email(data: object) -> str:
@@ -95,7 +85,7 @@ async def create_org(request: Request) -> JSONResponse:
 async def list_orgs(request: Request) -> JSONResponse:
     principal = await auth.authenticate(request)
     scope = CursorScope("organizations", None, {"caller": principal.user_id})
-    limit, after = _page_inputs(request, scope)
+    limit, after = page_inputs(request, scope)
     async with request.app.state.pool.connection() as connection:
         rows = await orgs.list_orgs(connection, principal.user_id, limit, after)
     page = make_page(rows, limit, lambda row: Position(row[3], row[0]), request.app.state.cursors, scope)
@@ -118,7 +108,7 @@ async def list_members(request: Request, orgId: str) -> JSONResponse:
     async with transaction(request.app.state.pool) as connection:
         await connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
         await orgs.require_org_access(connection, orgId, principal.user_id)
-        limit, after = _page_inputs(request, scope)
+        limit, after = page_inputs(request, scope)
         rows = await orgs.list_members(connection, orgId, limit, after)
     page = make_page(rows, limit, lambda row: Position(row[5], row[0]), request.app.state.cursors, scope)
     page["items"] = [public_membership(row[:4], row[4]) for row in page["items"]]

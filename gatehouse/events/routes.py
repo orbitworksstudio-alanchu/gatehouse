@@ -1,0 +1,155 @@
+"""Private event management and public event discovery."""
+
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
+from fastapi import APIRouter, Request
+from starlette.responses import JSONResponse
+
+from gatehouse.api.errors import APIError
+from gatehouse.api.input import DEFAULT_BODY_BYTES, decode_json, read_body, require_json_media_type
+from gatehouse.api.pagination import CursorScope, Position, make_page, page_inputs
+from gatehouse.api.serialization import json_response
+from gatehouse.db.transactions import transaction
+from gatehouse.events import models, store
+from gatehouse.identity.auth import authenticate
+from gatehouse.identity.organizations import lock_org_access, require_org_access
+from gatehouse.identity.permissions import OrgAction, require_org_permission
+
+router = APIRouter(prefix="/api")
+
+
+@asynccontextmanager
+async def event_write(
+    request: Request, org_id: str, action: OrgAction, *,
+    event_id: str | None = None, ticket_type_id: str | None = None,
+) -> AsyncIterator[tuple]:
+    principal = await authenticate(request)
+    pool = request.app.state.pool
+    async with pool.connection() as connection:
+        org = await require_org_access(connection, org_id, principal.user_id)
+        if event_id is not None:
+            await store.require_event(connection, event_id, organization_id=org_id)
+        if ticket_type_id is not None:
+            await store.require_ticket_type(connection, event_id, ticket_type_id)
+        require_org_permission(org.role, action)
+    body = await read_body(request, max_bytes=DEFAULT_BODY_BYTES)
+    async with transaction(pool) as connection:
+        org = await lock_org_access(connection, org_id, principal.user_id)
+        event = None
+        ticket = None
+        if event_id is not None:
+            event = await store.lock_event_for_write(connection, org_id, event_id)
+        if ticket_type_id is not None:
+            ticket = await store.require_ticket_type(connection, event_id, ticket_type_id, for_update=True)
+        require_org_permission(org.role, action)
+        yield connection, event, ticket, body
+
+
+def write_data(request: Request, body: bytearray, previous: dict | None = None) -> object:
+    require_json_media_type(request)
+    data = decode_json(body)
+    if previous is not None and isinstance(data, dict):
+        return {**previous, **data}
+    return data
+
+
+def event_page(request: Request, scope: CursorScope, limit: int, rows: list[dict]) -> JSONResponse:
+    page = make_page(rows, limit, lambda row: Position(row["created_at"], row["id"]),
+                     request.app.state.cursors, scope)
+    page["items"] = [models.public_event(row) for row in page["items"]]
+    return json_response(page)
+
+
+def event_detail(event: dict, tickets: list[dict]) -> JSONResponse:
+    return json_response({
+        "event": models.public_event(event),
+        "ticket_types": [models.public_ticket_type(ticket) for ticket in tickets],
+    })
+
+
+@router.post("/orgs/{orgId}/events")
+async def create_event(request: Request, orgId: str) -> JSONResponse:
+    async with event_write(request, orgId, OrgAction.EDIT_EVENTS) as (connection, _, _, body):
+        event = await store.create_event(connection, orgId, models.event_values(write_data(request, body)))
+    return json_response({"event": models.public_event(event)}, status_code=201)
+
+
+@router.get("/orgs/{orgId}/events")
+async def organization_events(request: Request, orgId: str) -> JSONResponse:
+    principal = await authenticate(request)
+    scope = CursorScope("organization_events", orgId, {"caller": principal.user_id})
+    async with transaction(request.app.state.pool) as connection:
+        await connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        org = await require_org_access(connection, orgId, principal.user_id)
+        require_org_permission(org.role, OrgAction.VIEW_EVENTS)
+        limit, after = page_inputs(request, scope)
+        rows = await store.list_events(connection, limit, after, organization_id=orgId)
+    return event_page(request, scope, limit, rows)
+
+
+@router.get("/orgs/{orgId}/events/{eventId}")
+async def organization_event(request: Request, orgId: str, eventId: str) -> JSONResponse:
+    principal = await authenticate(request)
+    async with transaction(request.app.state.pool) as connection:
+        await connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        org = await require_org_access(connection, orgId, principal.user_id)
+        event = await store.require_event(connection, eventId, organization_id=orgId)
+        require_org_permission(org.role, OrgAction.VIEW_EVENTS)
+        tickets = await store.list_ticket_types(connection, eventId)
+    return event_detail(event, tickets)
+
+
+@router.patch("/orgs/{orgId}/events/{eventId}")
+async def update_event(request: Request, orgId: str, eventId: str) -> JSONResponse:
+    async with event_write(request, orgId, OrgAction.EDIT_EVENTS, event_id=eventId) as (connection, event, _, body):
+        values = models.event_values(write_data(request, body, models.event_input(event)), previous=event)
+        store.require_active_event(event)
+        updated = await store.update_event(connection, event, values)
+    return json_response({"event": models.public_event(updated)})
+
+
+@router.post("/orgs/{orgId}/events/{eventId}/publish")
+async def publish_event(request: Request, orgId: str, eventId: str) -> JSONResponse:
+    async with event_write(request, orgId, OrgAction.PUBLISH_EVENTS, event_id=eventId) as (connection, event, _, body):
+        if body and write_data(request, body) != {}:
+            raise APIError("validation_error", "Publication accepts no request fields.")
+        updated = await store.publish_event(connection, event)
+    return json_response({"event": models.public_event(updated)})
+
+
+@router.post("/orgs/{orgId}/events/{eventId}/ticket-types")
+async def create_ticket_type(request: Request, orgId: str, eventId: str) -> JSONResponse:
+    async with event_write(request, orgId, OrgAction.EDIT_TICKET_TYPES, event_id=eventId) as (connection, event, _, body):
+        values = models.ticket_values(write_data(request, body))
+        ticket = await store.create_ticket_type(connection, event, values)
+    return json_response({"ticket_type": models.public_ticket_type(ticket)}, status_code=201)
+
+
+@router.patch("/orgs/{orgId}/events/{eventId}/ticket-types/{ttId}")
+async def update_ticket_type(request: Request, orgId: str, eventId: str, ttId: str) -> JSONResponse:
+    async with event_write(
+        request, orgId, OrgAction.EDIT_TICKET_TYPES, event_id=eventId, ticket_type_id=ttId,
+    ) as (connection, event, ticket, body):
+        values = models.ticket_values(write_data(request, body, models.ticket_input(ticket)))
+        updated = await store.update_ticket_type(connection, event, ticket, values)
+    return json_response({"ticket_type": models.public_ticket_type(updated)})
+
+
+@router.get("/events")
+async def public_events(request: Request) -> JSONResponse:
+    slug = request.query_params.get("org")
+    scope = CursorScope("public_events", None, {"org": slug})
+    limit, after = page_inputs(request, scope, filter_names=frozenset({"org"}))
+    async with request.app.state.pool.connection() as connection:
+        rows = await store.list_events(connection, limit, after, org_slug=slug, published_only=True)
+    return event_page(request, scope, limit, rows)
+
+
+@router.get("/events/{eventId}")
+async def public_event(request: Request, eventId: str) -> JSONResponse:
+    async with transaction(request.app.state.pool) as connection:
+        await connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        event = await store.require_event(connection, eventId, published_only=True)
+        tickets = await store.list_ticket_types(connection, eventId)
+    return event_detail(event, tickets)

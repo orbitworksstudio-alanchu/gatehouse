@@ -29,3 +29,16 @@ The supplied A02 assignment governs the routes and rules below. The exact brief 
 | I04 | §7 | One membership per account per organization, one or more surviving owners and fresh authorization under contention. | `test_concurrent_duplicate_member_creation` and three `test_concurrent_owner_mutations` scenarios with PostgreSQL lock barriers and persisted role assertions |
 | I05 | §§4, 8–10 | Scope cursors to a caller, tenant and list type. Apply 401, 404, 403, 400, then 409 precedence. Share event, order and tenant permission rules. | `test_bound_keyset_pagination`, `test_error_precedence_and_malformed_inputs`, `test_shared_permissions` |
 | I06 | §§11–12 | Pass A01 and A02 tests. Verify all eleven endpoints on port 8080, fresh bootstrap and A01 upgrade, restart durability and isolated volume reset. | [Engineering log](engineering-log.md#a02--identity-and-tenancy) and private Docker evidence |
+
+## A03 — Events and inventory
+
+The supplied A03 assignment governs the routes and rules below. The exact brief is preserved in private session evidence.
+
+| ID | Brief | Observable acceptance | Evidence |
+| --- | --- | --- | --- |
+| E01 | §§5–6, 10 | Create draft events as owner and staff, read private details, publish after adding a ticket type, publish idempotently, reject cancelled writes | `test_lifecycle_visibility_and_tenant_boundaries`, `test_cancelled_fixture`, `test_overlapping_publication_is_idempotent` |
+| E02 | §7 | IANA validation, DST gap rejection, earliest fold, UTC `Z`, complete and partial interval validation | `test_event_validation`, `test_partial_event_and_timezone_reinterpretation`, lifecycle test, D07 |
+| E03 | §§8–9 | Strict ticket limits, partial updates, sales boundaries, current remaining, quantity constraint and overlapping mutations | `test_ticket_boundaries_and_partial_update`, `test_ticket_validation`, `test_sales_window_edges`, `test_inventory_guard_and_overlapping_hold`, `test_concurrent_ticket_type_patches_preserve_other_fields`, D08 |
+| E04 | §§4, 10–12 | JSON errors, visibility and validation precedence, nested tenant scope, current role after lock contention, stable and scoped opaque cursors | `test_precedence_and_malformed_input`, lifecycle test, `test_stale_membership_is_rechecked_after_writer_waits`, `test_pagination_scope_tamper_ties_and_limits`, shared A01/A02 tests |
+| E05 | §§11, 13 | Preserved A02 data on upgrade, new schema on fresh Compose, HTTP health, restart durability, bounded public discovery probe | [Engineering log](engineering-log.md#a03--events-and-inventory) |
+| E06 | §§5–6, 9, 14 | Shared locks, inventory and sales interfaces are available. Orders, coordinated cancellation, refunds, expiry, waitlist promotion and cover storage have downstream acceptance tests. | `events/store.py`, D08, D09. Downstream acceptance deferred. |
