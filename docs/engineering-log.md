@@ -159,7 +159,9 @@ Migration 0006 adds `tickets.checked_in_at`, permits zero-value refund ledger en
 
 The A05 upgrade used PostgreSQL 16.16 on the existing disposable volumes. SQL reported schema version 5 before upgrade and version 6 afterward. A05 order detail, both refund replay bodies and historical ledger matched. A full database and API restart preserved A06 import, check-in time, duplicate check-in rejection, CSV export and exact image bytes. The logical check-in event appeared once.
 
-`pip-audit` 2.10.1 reported no known vulnerabilities in both hash-locked Python requirements files. The scoped security review inspected authorization before decoding, parameterized SQL, guarded state and inventory, upload budgets and decoder isolation, CSV output escaping and allowlisted outbox payloads.
+A clean clone of `9052585a6319eafa680cff8ee6e0e6ff3ef0bb14` used Docker 29.5.2 and Compose 5.8.1. From empty volumes, exact `docker compose up` returned HTTP 200 with `{"status":"ok"}` on port 8080 in 3.919 s. The smoke workflow exercised all six A06 endpoints on that service. Full clean-clone regression passed 193 of 193 tests, including 21 A06 cases, in 95.06 s. The project-scoped volume reset removed both volumes. Exact startup then reached health in 2.970 s with schema version 6 and zero users, tickets, covers or outbox rows.
+
+`pip-audit` 2.10.1 reported no known vulnerabilities in both hash-locked Python requirements files. Gitleaks reported no findings in the staged patch, clean release tree and repository history. The scoped security review inspected authorization before decoding, parameterized SQL, guarded state and inventory, upload budgets and decoder isolation, CSV output escaping and allowlisted outbox payloads.
 
 ### Preliminary attendee latency
 
