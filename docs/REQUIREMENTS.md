@@ -124,3 +124,14 @@ The source is the founder's December 5 A08 assignment, which reproduces the orig
 ## A09 — Security hardening (partial)
 
 The A09 session ended before it wrote a traceability table. The [engineering log](engineering-log.md#a09--security-hardening-partial) records the changes that were committed, their evidence and the outstanding items, including untriaged base-image advisories.
+
+## A10 — Full-scale performance and correctness
+
+The source is the founder's December 5 A10 assignment, which applies the published p95 < 500 ms requirement at 50 concurrent clients and asks for a combined concurrency and Docker recheck. [D19](../DECISIONS.md#d19--full-scale-benchmark-method-a10) records the method. The A10 run measured the application code that was later committed as A09 (see the [engineering log](engineering-log.md#a10--full-scale-performance-and-correctness)).
+
+| ID | Assignment clause | Observable acceptance | Implementation and evidence |
+| --- | --- | --- | --- |
+| P01 | §5 fixture | At least 1 organization, 100 events, 10,000 tickets and 5,000 ledger entries, built consistently | `tests/benchmark.py` seed. The run had 1 organization, 100 events, 5,200 orders, 11,715 tickets and 5,410 ledger entries |
+| P02 | §6 latency | p95 < 500 ms for public list, public detail, order detail, organization orders, attendees, ledger and order creation at 50 clients | 2,000 timed requests per route. The highest p95 was 354.59 ms, with 0 unexpected responses |
+| P03 | §7 persisted consistency | After the workload, inventory counters, order states, ticket states, refunds and ledger totals reconcile, and the ledger API summary matches SQL | Benchmark `INVARIANTS`, all zero. The full suite and a repeated run of its concurrency subset passed |
+| P04 | §9 Docker | `up` serves `{"status":"ok"}` on 8080 within 60 s. Data survives restart, and the project-scoped `down -v` resets it | Isolated project `gatehouse-a10dock`. Ready in 3.0–3.2 s with prebuilt images |

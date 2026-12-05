@@ -28,6 +28,19 @@ docker compose run --rm --build tests
 
 The suite runs in its own container against a separate disposable PostgreSQL service (`test-db`), so it never shares data or background workers with the running API. It uses PostgreSQL to verify sessions, tenant isolation, error precedence, pagination and concurrent writes. The suite also checks event publication, DST conversion, readiness and migrations. Order, finance and attendee tests use real TCP requests with PostgreSQL lock barriers to verify concurrency and reconcile persisted inventory, ticket states, ledger totals, waitlist priority and outbox events. Webhook tests use local loopback receivers, a local test certificate authority and a fake DNS resolver, so they never contact external hosts.
 
+## Benchmark
+
+`tests/benchmark.py` builds the full-scale fixture through the public API, measures the seven scoring routes with 50 concurrent clients and then checks persisted inventory, order, ticket and ledger invariants in PostgreSQL. Run it in its own Compose project so it never touches the normal installation:
+
+```sh
+docker compose -p gatehouse-bench up -d --build --wait db api
+docker compose -p gatehouse-bench --profile test run --rm --build --no-deps \
+    -e DB_HOST=db -e PYTHONPATH=. tests python tests/benchmark.py --base http://api:8080
+docker compose -p gatehouse-bench --profile test down -v
+```
+
+The fixture has one organization, 100 events (90 published, 5 cancelled after sales and 5 drafts), 5,200 orders, 11,715 tickets (5,000 complimentary) and 5,410 ledger entries. Each route gets 250 warm-up requests and 2,000 timed requests from 50 closed-loop clients, using default pagination. In the A10 run on a 4-vCPU arm64 Colima VM, every route's p95 was below the 500 ms requirement, the highest being 354.59 ms for the organization order list. There were no unexpected responses and no invariant violations. The [engineering log](docs/engineering-log.md#a10--full-scale-performance-and-correctness) has the full table and its limitations.
+
 ## Identity API
 
 Send JSON for structured request bodies and multipart form data for file uploads. Protected routes take an `Authorization: Bearer <token>` header. The registration or login response provides the token. User objects contain `id`, `email`, `name` and `created_at`. An organization contains `id`, `name`, `slug` and `created_at`.
@@ -197,4 +210,4 @@ Receivers should verify the signature over the exact bytes received and deduplic
 | `docker/` | Automatic random credentials and application database role |
 | `tests/` | Contract and PostgreSQL integration tests |
 
-Gatehouse is a modular monolith. The [engineering decisions](DECISIONS.md) describe shared authorization and PostgreSQL transaction conventions. The [requirements matrix](docs/REQUIREMENTS.md) connects A01 through A08 to implementation and checks. The [engineering log](docs/engineering-log.md) records observed acceptance results.
+Gatehouse is a modular monolith. The [engineering decisions](DECISIONS.md) describe shared authorization and PostgreSQL transaction conventions. The [requirements matrix](docs/REQUIREMENTS.md) connects each assignment to its implementation and checks. The [engineering log](docs/engineering-log.md) records observed acceptance results.

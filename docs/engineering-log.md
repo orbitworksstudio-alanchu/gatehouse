@@ -316,3 +316,77 @@ A09 was a security review assignment, and its session was interrupted by a usage
 - The two-export limit has no dedicated test.
 - The A09 upgrade lifecycle probe ran, but its log does not record a pass or fail result.
 - No A09 security report or checkpoint was written.
+
+## A10 — Full-scale performance and correctness
+
+Claude Code (`claude-opus-5-5`, effort as configured in the session) was the sole writer. The run started at `6451860`, which matched `origin/main`. The working tree held uncommitted A09 changes to 14 application files and 3 test files, left by an interrupted session. They were preserved, not edited, and every measurement below ran against that working tree. In A10.1 they were committed unchanged as the A09 commit, so the results describe the A09 application code. A10 added only `tests/benchmark.py` and documentation.
+
+### Regression and concurrency
+
+| Run | Result |
+| --- | --- |
+| Baseline, full suite | 320 collected, 320 passed, 0 failed, 0 skipped, 241.72 s (pytest) |
+| Final, full suite | 320 collected, 320 passed, 0 failed, 0 skipped, 241.72 s (pytest, 249 s wall including build); the identical figure was checked against a separate fresh run log |
+| Concurrency subset repeated | 81 selected (concurrent, race, overlap, storm, replay, expiry, promotion, cancellation and the lettered race scenarios), 81 passed in 106.77 s |
+
+These tests use real TCP requests, PostgreSQL lock barriers and persisted-state assertions. They cover overselling, concurrent creation, idempotent replay, payment, check-in, same-key refunds, expiry against cancellation, FIFO waitlist promotion, complimentary imports, event cancellation and ledger reconciliation.
+
+### Full-scale benchmark
+
+The benchmark follows [D19](../DECISIONS.md#d19--full-scale-benchmark-method-a10). The host was an Apple M3 Pro. Docker ran in the Colima `hh001` Linux aarch64 VM with 4 vCPUs and 5.8 GiB of memory, using Docker 29.5.2 and Compose 5.8.1. A single uvicorn process ran against PostgreSQL 16.16 in the isolated project `gatehouse-bench`. The client ran inside the same VM. The fixture was built entirely through the API in about 25 s:
+
+| Rows | Count |
+| --- | --- |
+| Organizations, users | 1, 251 (1 owner, 250 buyers) |
+| Events | 100: 90 published, 5 cancelled after sales, 5 draft (200 ticket types) |
+| Orders | 5,200: 4,590 paid, 47 partially refunded, 363 refunded, 105 cancelled, 95 pending |
+| Tickets | 11,715: 10,715 valid, 500 checked in, 500 void; 5,000 complimentary |
+| Ledger entries | 5,410: 5,000 payments and 410 refunds (150 direct, 260 from event cancellation) |
+
+Each route had 250 warm-up requests and 2,000 timed requests from 50 concurrent closed-loop clients, using default pagination. Run 2 used a fresh volume and is the reported run. Run 1 produced the same fixture, and its p95 values were within 61 ms of run 2 (order creation 338.97 ms, all others within 33 ms). Its report step failed on JSON serialization after all routes had been measured.
+
+| Route | p50 | p95 | p99 | Throughput | Timed | Unexpected |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Public event list | 40.25 ms | 164.67 ms | 256.71 ms | 861.8 req/s | 2,000 | 0 |
+| Public event detail | 38.03 ms | 142.14 ms | 206.07 ms | 961.4 req/s | 2,000 | 0 |
+| Order detail | 33.59 ms | 116.78 ms | 180.02 ms | 1,095.5 req/s | 2,000 | 0 |
+| Organization order list | 91.95 ms | 354.59 ms | 518.27 ms | 388.7 req/s | 2,000 | 0 |
+| Attendee list | 89.26 ms | 321.16 ms | 444.22 ms | 417.0 req/s | 2,000 | 0 |
+| Ledger | 81.20 ms | 309.68 ms | 482.75 ms | 439.1 req/s | 2,000 | 0 |
+| Order creation | 68.36 ms | 277.63 ms | 420.86 ms | 504.9 req/s | 2,000 | 0 |
+
+Every p95 is below 500 ms. After the workload, which included 2,250 extra pending holds from the creation route and its warm-up, PostgreSQL showed zero violations in each check:
+
+- Ticket-type `held` and `sold` matched the pending items and non-void tickets, with nothing negative and no oversell.
+- Each payment entry equaled its order total, and no unpaid order had a payment.
+- Each refund amount equaled the sum of its refunded tickets and its ledger entry.
+- No order was refunded beyond its total.
+- Every refunded ticket was void, and every order status matched its ticket states.
+- Cancelled events had no live tickets or orders.
+- No ticket code was duplicated.
+
+The ledger API summary matched SQL: gross 21,435,000, refunded 1,555,500 and net 19,879,500 cents. Autovacuum had analyzed `orders`, `tickets`, `ledger_entries` and `events` before the measurements.
+
+No route needed optimization: none missed the requirement, and no functional defect was found. The p95-to-p50 ratio of about 4 is consistent with one Python event loop sharing four vCPUs with PostgreSQL and the load generator.
+
+### Docker
+
+The isolated project `gatehouse-a10dock` ran against the same working tree. The default `gatehouse` project and older assignment volumes were left untouched.
+
+- `build --no-cache` took 26 s, with base images cached locally.
+- With prebuilt images, `up` returned HTTP 200 `{"status":"ok"}` on `127.0.0.1:8080` in 3.18 s.
+- After `restart`, health returned within 0.63 s of the command finishing. The registered user's session and organization persisted.
+- After `down` and `up` without `-v`, health took 3.00 s and login succeeded.
+- `down -v` removed only that project's two volumes. The next `up` was ready in 3.03 s, and the old login returned 401.
+
+The project was then removed with its volumes, as were `gatehouse-bench` and `gatehouse-a10`.
+
+### Defects and limitations
+
+The only defect found was in the new benchmark: its first report could not serialize PostgreSQL `Decimal` sums. Values are now converted to integers, and the script exits nonzero on any unexpected status or invariant violation. No application defect was found.
+
+Known limitations:
+
+- These are local results from a single arm64 VM in which the client competes with the server for CPU. Native amd64, organizer hardware and fully cold registry downloads were not measured.
+- Startup timing used either prebuilt images or a separate uncached rebuild, not one combined cold run.
+- The numbers describe the application code committed as A09, not `6451860` alone.
