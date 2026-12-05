@@ -16,6 +16,7 @@ from gatehouse.identity.auth import authenticate
 from gatehouse.identity.organizations import lock_org_access, require_org_access
 from gatehouse.identity.permissions import OrgAction, not_found, require_org_permission, require_published_event
 from gatehouse.orders.expiry import expire_event_orders, has_overdue_orders
+from gatehouse.waitlist.service import promote_waitlist
 
 router = APIRouter(prefix="/api")
 
@@ -56,6 +57,12 @@ def write_data(request: Request, body: bytearray, previous: dict | None = None) 
     if previous is not None and isinstance(data, dict):
         return {**previous, **data}
     return data
+
+
+def require_empty_body(request: Request, body: bytearray, message: str) -> None:
+    """Bodyless routes accept no body or an empty JSON object."""
+    if body and write_data(request, body) != {}:
+        raise APIError("validation_error", message)
 
 
 def event_page(request: Request, scope: CursorScope, limit: int, rows: list[dict]) -> JSONResponse:
@@ -110,8 +117,7 @@ async def update_event(request: Request, orgId: str, eventId: str) -> JSONRespon
 @router.post("/orgs/{orgId}/events/{eventId}/publish")
 async def publish_event(request: Request, orgId: str, eventId: str) -> JSONResponse:
     async with event_write(request, orgId, OrgAction.PUBLISH_EVENTS, event_id=eventId) as (connection, event, _, body):
-        if body and write_data(request, body) != {}:
-            raise APIError("validation_error", "Publication accepts no request fields.")
+        require_empty_body(request, body, "Publication accepts no request fields.")
         updated = await store.publish_event(connection, event)
     return json_response({"event": models.public_event(updated)})
 
@@ -133,6 +139,9 @@ async def update_ticket_type(request: Request, orgId: str, eventId: str, ttId: s
         conflict = None
         try:
             updated = await store.update_ticket_type(connection, event, ticket, values)
+            # Added capacity goes to the FIFO waitlist before it becomes publicly available.
+            if await promote_waitlist(connection, event, {ttId}):
+                updated = (await store.ticket_types_by_id(connection, event["id"], {ttId}))[ttId]
         except APIError as error:
             if error.code != "quantity_below_sold":
                 raise

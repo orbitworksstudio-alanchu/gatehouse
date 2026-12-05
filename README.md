@@ -1,6 +1,6 @@
 # Gatehouse
 
-Gatehouse is the backend API for a multi-tenant event ticketing system. It supports authentication, organizations, memberships, event management, public discovery, ticket inventory, orders, mock payments and ticket issuance.
+Gatehouse is the backend API for a multi-tenant event ticketing system. It supports authentication, organizations, memberships, event management, public discovery, ticket inventory, orders, mock payments, ticket issuance, refunds, a financial ledger, FIFO waitlists with automatic promotion and coordinated event cancellation.
 
 ## Run
 
@@ -26,7 +26,7 @@ With this project's Compose services running:
 docker compose run --rm --build tests
 ```
 
-Run the suite against a disposable Gatehouse project. It uses PostgreSQL to verify sessions, tenant isolation, error precedence, pagination and concurrent writes. The suite also checks event publication, DST conversion, readiness and migrations. Order tests use real TCP requests with PostgreSQL lock barriers to verify concurrency and reconcile persisted inventory.
+Run the suite against a disposable Gatehouse project. It uses PostgreSQL to verify sessions, tenant isolation, error precedence, pagination and concurrent writes. The suite also checks event publication, DST conversion, readiness and migrations. Order and finance tests use real TCP requests with PostgreSQL lock barriers to verify concurrency and reconcile persisted inventory, ledger totals, refunds, waitlist priority and outbox events.
 
 ## Identity API
 
@@ -95,6 +95,25 @@ Order objects identify the buyer and event by ID in `user` and `event`. Items ca
 
 Send 1–255 printable ASCII characters as the creation key. A matching key and normalized body replay the original 201, including its original order status and ticket array, while the event remains published. The same buyer and key cannot place another order by changing the event or quantities. A rejected acquisition leaves the key available for a retry. The server keeps keys and payment input out of public order objects.
 
+## Refunds, ledger, waitlists and event cancellation
+
+| Method and path | Access | Input | Success |
+| --- | --- | --- | --- |
+| `POST /api/orgs/{orgId}/orders/{orderId}/refunds` | Owner | `Idempotency-Key` header and `{"ticket_ids":["…"]}` | 201 `{refund, order}` |
+| `GET /api/orgs/{orgId}/ledger` | Owner | `limit`, `cursor` | 200 `{items, next_cursor, summary}` |
+| `POST /api/events/{eventId}/ticket-types/{ttId}/waitlist` | Signed in, published event | No body | 201 `{position}` |
+| `DELETE /api/events/{eventId}/ticket-types/{ttId}/waitlist` | Signed in | No body | 204 |
+| `GET /api/events/{eventId}/ticket-types/{ttId}/waitlist/me` | Signed in | — | 200 `{position}` or 404 |
+| `POST /api/orgs/{orgId}/events/{eventId}/cancel` | Owner | No body | 200 `{event}` |
+
+Refunds apply to tickets of a `paid` or `partially_refunded` order. The amount is the sum of the selected tickets' original purchase prices. Refunded tickets become `void`, their inventory is released and the order becomes `refunded` once every ticket is void, otherwise `partially_refunded`. A ticket from another order returns `400 validation_error`. A void ticket returns `409 already_refunded` and a checked-in ticket returns `409 ticket_checked_in`. Any failure refunds nothing. Duplicate IDs in one request count once. Keys behave like order keys: a matching key and ticket set replay the original 201, a different request with the same key returns `409 idempotency_conflict`, and a failed request leaves the key unused. A refund object contains `id`, `order`, sorted `ticket_ids`, `amount_cents` and `created_at`.
+
+Ledger items contain `id`, `org`, `order`, `type` (`payment` or `refund`), a positive `amount_cents` and `created_at`, oldest first. `summary` covers the whole organization: `gross_cents` is the sum of payments, `refunded_cents` the sum of refunds and `net_cents` their difference. Free orders and zero-value refunds create no ledger entry.
+
+A waitlist accepts a user while the ticket type has zero remaining units and the event has not started. Positions start at 1 and are first come, first served. Joining twice returns `409 already_on_waitlist`, available inventory returns `409 not_sold_out` and a started event returns `409 sales_closed`. When a cancellation, expiry, refund or capacity increase frees units, the same transaction promotes the first waiting users. Each user receives a one-ticket order: a pending hold for `ORDER_HOLD_SECONDS` or, for a free ticket, a paid order with its ticket. Users behind them move forward. Released units become public only after the waitlist is empty.
+
+Cancelling an event is permanent and allowed for draft, published and started events. It voids every remaining ticket, including checked-in ones, refunds each paid ticket not already refunded, cancels pending orders, clears waitlists without promoting anyone and removes the event from public routes. A second cancellation returns `409 event_cancelled`. Outbox events `order.refunded`, `waitlist.promoted` and `event.cancelled` commit with their changes and carry IDs and amounts only. Delivery is not yet implemented.
+
 ## Architecture
 
 | Path | Responsibility |
@@ -103,9 +122,11 @@ Send 1–255 printable ASCII characters as the creation key. A matching key and 
 | `gatehouse/api/` | Public error envelope, request parsing, keyset pagination and serialization |
 | `gatehouse/db/` | Connection pool, transactions, migrations, idempotency, ledger and outbox |
 | `gatehouse/events/` | Event lifecycle, discovery, timezone conversion and ticket inventory |
-| `gatehouse/orders/` | Acquisition, payment, ticket issuance, cancellation and expiry |
+| `gatehouse/orders/` | Acquisition, payment, settlement, ticket issuance, cancellation, expiry and the inventory release boundary |
+| `gatehouse/finance/` | Refunds, the organization ledger and coordinated event cancellation |
+| `gatehouse/waitlist/` | FIFO waitlist membership and in-transaction promotion |
 | `gatehouse/identity/` | Authentication, membership, tenant visibility and permission rules |
 | `docker/` | Automatic random credentials and application database role |
 | `tests/` | Contract and PostgreSQL integration tests |
 
-Gatehouse is a modular monolith. The [engineering decisions](DECISIONS.md) describe shared authorization and PostgreSQL transaction conventions. The [requirements matrix](docs/REQUIREMENTS.md) connects A01 through A04 to implementation and checks. The [engineering log](docs/engineering-log.md) records observed acceptance results.
+Gatehouse is a modular monolith. The [engineering decisions](DECISIONS.md) describe shared authorization and PostgreSQL transaction conventions. The [requirements matrix](docs/REQUIREMENTS.md) connects A01 through A05 to implementation and checks. The [engineering log](docs/engineering-log.md) records observed acceptance results.

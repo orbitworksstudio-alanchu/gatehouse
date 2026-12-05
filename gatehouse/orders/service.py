@@ -6,34 +6,21 @@ from psycopg import AsyncConnection
 
 from gatehouse.api.errors import APIError
 from gatehouse.db.idempotency import KeyScope, Replay, request_digest
-from gatehouse.db.ledger import append_entry
-from gatehouse.db.outbox import enqueue
 from gatehouse.events.store import lock_event_for_write, ticket_types_by_id, sales_open
 from gatehouse.identity.auth import Principal
 from gatehouse.identity.permissions import require_published_event
-from gatehouse.orders import store
+from gatehouse.orders import settlement, store
 from gatehouse.orders.expiry import database_now, expire_event_orders
 from gatehouse.orders.inventory import change_inventory, end_pending_order
-from gatehouse.orders.models import public_order, public_ticket
+from gatehouse.orders.models import public_order
 
 ORDER_OPERATION = "order.create"
 
 
 async def issue_paid_order(connection: AsyncConnection, order: dict, items: list[dict], buyer: Principal) -> dict:
-    tickets = await store.issue_tickets(
-        connection, event_id=order["event_id"], order_id=order["id"], items=items,
-        holder_email=buyer.email, holder_name=buyer.name,
+    return await settlement.issue_paid_order(
+        connection, order, items, holder_email=buyer.email, holder_name=buyer.name,
     )
-    if order["total_cents"]:
-        await append_entry(
-            connection, organization_id=order["organization_id"], order_id=order["id"],
-            entry_type="payment", amount_cents=order["total_cents"],
-        )
-    await enqueue(
-        connection, organization_id=order["organization_id"], topic="order.paid",
-        payload={"order_id": order["id"], "event_id": order["event_id"], "total_cents": order["total_cents"]},
-    )
-    return {"order": public_order(order, items), "tickets": [public_ticket(ticket) for ticket in tickets]}
 
 
 async def create_order(

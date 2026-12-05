@@ -4,6 +4,7 @@ from psycopg import AsyncConnection
 
 from gatehouse.events.store import adjust_inventory
 from gatehouse.orders.store import transition_order
+from gatehouse.waitlist.service import promote_waitlist
 
 
 async def change_inventory(
@@ -18,10 +19,13 @@ async def change_inventory(
 async def release_inventory(
     connection: AsyncConnection, event: dict, released: dict[str, tuple[int, int]],
 ) -> None:
-    """Release positive (held, sold) counts using the caller's locked event and ticket types."""
+    """Release positive (held, sold) counts using the caller's locked event and ticket types.
+
+    Released units go to FIFO waitlist promotions in this transaction before any public read.
+    """
     for ticket_type_id, (held, sold) in sorted(released.items()):
         await change_inventory(connection, event["id"], ticket_type_id, held_delta=-held, sold_delta=-sold)
-    # A05 will allocate FIFO waitlist promotions here, before these changes commit.
+    await promote_waitlist(connection, event, released.keys())
 
 
 async def end_pending_order(

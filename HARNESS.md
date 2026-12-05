@@ -1,6 +1,6 @@
 # Gatehouse development harness
 
-The founder authorizes one writer per assignment and controls acceptance, organizer contact and publication. A01 used one Codex session at the competition root, with `gpt-6.2-sol` at high effort as recorded in native turn metadata. Docker acceptance runs locally against the competition Colima profile. This repository starts with fresh Git history.
+The founder authorizes one writer per assignment and controls acceptance, organizer contact and publication. A01 used one Codex session at the competition root, with `gpt-6.2-sol` at high effort as recorded in native turn metadata. Docker acceptance runs locally against the competition Colima profile. This repository starts with fresh Git history. A02–A04 used single Codex writers. A05 was the first Claude Code writer (`claude-opus-5-5`, selected through `/model`), using the same skills through `.claude/skills/` links.
 
 ## Reused material
 

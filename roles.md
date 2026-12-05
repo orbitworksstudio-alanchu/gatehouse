@@ -24,5 +24,5 @@ PostgreSQL has a bootstrap administrator and an application role restricted to t
 | Role | Responsibility |
 | --- | --- |
 | Founder | Controls assignment scope, competition interpretations, acceptance and publication |
-| Codex writer | Implements the authorized assignment, verifies the candidate and preserves evidence |
+| Assigned writer (Codex for A01–A04, Claude Code for A05) | Implements the authorized assignment, verifies the candidate and preserves evidence |
 | Independent reviewer, when assigned | Reviews a pinned candidate and its evidence within the granted scope |

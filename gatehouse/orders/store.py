@@ -44,16 +44,17 @@ async def order_items(connection: AsyncConnection, orders: list[str]) -> dict[st
 async def insert_order(
     connection: AsyncConnection, *, buyer_id: str, event: dict, items: list[dict],
     total_cents: int, expires_at: datetime | None, idempotency_key: str | None = None,
+    source: str = "purchase",
 ) -> dict:
     require_transaction(connection)
     async with connection.cursor(row_factory=dict_row) as cursor:
         await cursor.execute("""
             INSERT INTO orders (id, user_id, organization_id, event_id, total_cents, status, expires_at,
-                                idempotency_key)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s) RETURNING *
+                                idempotency_key, source)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING *
         """, (
             new_id(), buyer_id, event["organization_id"], event["id"], total_cents,
-            "pending" if expires_at is not None else "paid", expires_at, idempotency_key,
+            "pending" if expires_at is not None else "paid", expires_at, idempotency_key, source,
         ))
         order = await cursor.fetchone()
     await connection.execute("""

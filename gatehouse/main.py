@@ -18,7 +18,10 @@ from gatehouse.events.routes import router as events_router
 from gatehouse.identity.auth import PasswordWork
 from gatehouse.identity.routes import router as identity_router
 from gatehouse.orders.expiry import run_expiry
+from gatehouse.finance.routes import router as finance_router
 from gatehouse.orders.routes import router as orders_router
+from gatehouse.waitlist import service as waitlist
+from gatehouse.waitlist.routes import router as waitlist_router
 
 router = APIRouter(prefix="/api")
 
@@ -50,6 +53,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             app.state.migration = await migrate(pool)
             app.state.pool = pool
             app.state.settings = config
+            waitlist.configure(config.order_hold_seconds)
             app.state.cursors = CursorCodec(config.cursor_key)
             passwords = PasswordWork()
             await passwords.initialize()
@@ -77,6 +81,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(identity_router)
     app.include_router(events_router)
     app.include_router(orders_router)
+    app.include_router(finance_router)
+    app.include_router(waitlist_router)
     return app
 
 

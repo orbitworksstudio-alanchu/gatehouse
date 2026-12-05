@@ -85,3 +85,54 @@ The Linux arm64 Colima VM had four virtual CPUs and approximately 5.8 GiB of mem
 The benchmark used a small, local fixture and cached images. The full competition workload, cold downloads, native amd64 and base-image advisory coverage were outside this run. Order-list status can reflect the period before the worker commits expiry. Inventory reads and purchase decisions process stale holds synchronously. FIFO waitlist promotion, refunds, the ledger API and coordinated event cancellation belong to A05. Attendee import and check-in belong to A06. Webhook delivery belongs to A07.
 
 During verification, corrected the fixture SQL helper to handle updates without result sets and the restart probe to produce single-line JSON snapshots. The runtime review made replay byte-stable, added guarded expiry updates and kept raw card values at the HTTP boundary. Raw logs and the native session evidence remain in private local storage.
+
+## A05 — Financial integrity
+
+On December 5 at 12:24 EST, local and remote `main` both pointed to `d1e0f924cb5fb0bb094e8e12cae48056837ef30c` with a clean tree. The sole writer was Claude Code with model `claude-opus-5-5`, the first Claude implementation agent on this codebase. The session record does not expose a named reasoning-effort level. A baseline run of the inherited suite passed 149 of 149 cases.
+
+**Scope delivered.** Migration 0005 adds refunds, refund tickets, ledger-to-refund linkage, waitlist entries and order provenance. It also adds integrity triggers and indexes. The release adds six endpoints in `gatehouse/finance/` and `gatehouse/waitlist/`. `orders/settlement.py` is the shared paid-order settlement path for purchases and free promotions. Waitlist promotion runs inside `orders.inventory.release_inventory`, and ticket-type capacity increases also promote waiters. [D13](../DECISIONS.md#d13--refunds-ledger-waitlist-and-event-cancellation-a05) records semantics, ambiguities and the lock hierarchy.
+
+**Inherited transaction review.** The review covered lock order across purchases, payment, cancellation, expiry and detail repair, rollback paths, replay scoping, guarded counters, outbox payloads and logging. It found no material defect requiring a behavior change. The idempotency lock is taken after the organization guard and before the event lock, as D11 and D12 describe. Payment and cancellation recheck state under the event lock. Expiry rechecks under the event lock. A04 payloads contain no ticket codes or card input. One observed integration constraint is that check-in in A06 must use the event lock, because refund and cancellation updates guard ticket status and treat an unexpected concurrent change as an invariant failure.
+
+**Verification.**
+
+- Full suite on the candidate: 172 passed, 0 failed (149 inherited and 23 A05 cases) in 73.3 s. The repeated race subset passed three more times, 13 of 13 cases each time.
+- The concurrency tests hold real PostgreSQL row or advisory locks until several application statements are observed waiting, then assert persisted state:
+  - **A:** Thirty refunds of one ticket, in two trials, produced one refund and 29 `already_refunded` responses, with one release.
+  - **B:** Thirty requests with the same key and permuted ticket order, in two trials, returned identical bytes and produced one refund, one ledger entry and one `order.refunded`.
+  - **C:** Twenty overlapping ticket-set requests refunded no ticket twice.
+  - **D:** Refunds raced 20 buyers without overselling.
+  - **E:** Thirty public buyers competing with a cancellation that promoted three waiters all received `sold_out`. All three waiters received the units.
+  - **F:** Concurrent joins and departures produced unique memberships and contiguous positions.
+  - **G:** Three expiry processors and three detail reads expired four holds once and promoted four waiters in FIFO order.
+  - **H–K:** Cancellation raced payment, refunds, order creation and five other cancellations. One cancellation succeeded, nothing stayed active, inventory returned to zero and the ledger net was zero.
+- Every financial test ran `finance_reconcile`. It checks that gross equals the totals of orders that reached `paid` and that refunded totals equal both the refund-ticket prices and the prices of void ordered tickets. It also checks that the summary equals the SQL totals, that refunds per order stay within the order total, and that `order.refunded` and `waitlist.promoted` messages match refund rows and promoted orders. The inherited `reconcile` checks held units against pending allocations and sold units against non-void tickets.
+- Checked-in and complimentary tickets used controlled database fixtures because A06 routes do not exist yet.
+- Compose lifecycle, project `gh-a05-upgrade`:
+  - A04 at `d1e0f92` was seeded over HTTP with a paid two-ticket order. Upgrading to the candidate on the same volumes applied migration 5 and preserved the order, tickets, order-key replay and 5,000-cent payment ledger.
+  - A refund promoted a waitlisted user. A full restart preserved refunds, ledger, outbox, waitlist and inventory, and the refund replay matched byte for byte.
+  - A promoted hold that expired while the API was stopped was expired by the restarted worker, which promoted the next waiter.
+  - Event cancellation balanced the ledger at 5,000 gross and 5,000 refunded. The outbox contained one `event.cancelled`, two `order.refunded`, two `waitlist.promoted` and one `order.paid`.
+  - API and database logs contained neither the mock card nor the bearer token.
+  - Both A05 projects were removed with scoped `down -v`.
+
+### Preliminary latency
+
+The probe ran on the same local Colima arm64 environment as A04 and sent TCP requests to `api:8080`. The fixture was one organization with 5,000 ledger entries: 200 API-created paid orders and 4,800 payment rows seeded through SQL. It also had 200 refundable two-ticket orders, one sold-out type and 200 waitlist identities. Each route ran 20 serial requests, a 10-client warm-up and three timed 50-client waves. The table reports nearest-rank p95. After the run, inventory and finance reconciled: gross 1,080,000, refunded 270,000 and net 810,000.
+
+| Route | Serial p95 | 50-client p95 | Requests | Errors |
+| --- | ---: | ---: | ---: | ---: |
+| Ledger first page (50) | 4.32 ms | 104.61 ms | 150 | 0 |
+| Ledger cursor page (100) | 5.46 ms | 116.88 ms | 150 | 0 |
+| Refund (one ticket, distinct orders) | 10.22 ms | 165.88 ms | 150 | 0 |
+| Waitlist join | 4.13 ms | 108.60 ms | 150 | 0 |
+
+Refunds in one organization serialize on the organization guard by design, which explains their higher concurrent latency. This was a local preliminary probe, not the official workload.
+
+**Known limitations.**
+
+- Outbox delivery belongs to A07.
+- Check-in and complimentary import belong to A06. A05 covers them only with fixtures.
+- Promotion uses the ticket-type price at promotion time and ignores ticket sales-window bounds, but not event start.
+- After event start, waiters remain listed with no promotion.
+- The ledger and other lists order by insertion time, as in earlier assignments.
