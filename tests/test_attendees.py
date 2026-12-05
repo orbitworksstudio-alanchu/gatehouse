@@ -317,6 +317,43 @@ async def test_csv_export_uses_the_authorization_snapshot(shop, monkeypatch):
     assert "later@example.test" in current.text
 
 
+async def test_csv_export_busy_limit_follows_authorization_and_releases_slots(shop, monkeypatch):
+    # Internal A09 resource bound (not a published rule): two streaming exports per API process.
+    client, _, owner, _ = shop
+    path, _, _ = await fixture_event(shop, {})
+    outsider = await register(client)
+    url = path + "/attendees.csv"
+    started, both_streaming, resume = [], asyncio.Event(), asyncio.Event()
+    original = attendee_routes.service.export_csv
+
+    async def held_export(connection, event_id):
+        started.append(event_id)
+        if len(started) == 2:
+            both_streaming.set()
+        await resume.wait()
+        async for chunk in original(connection, event_id):
+            yield chunk
+
+    monkeypatch.setattr(attendee_routes.service, "export_csv", held_export)
+    async with asyncio.timeout(10), asyncio.TaskGroup() as requests:
+        streams = [requests.create_task(client.get(url, headers=headers(owner))) for _ in range(2)]
+        await both_streaming.wait()
+        try:
+            assert_error(await client.get(url), 401, "unauthenticated")
+            assert_error(await client.get(url, headers=headers(outsider)), 404, "not_found")
+            busy = await client.get(url, headers=headers(owner))
+            assert_error(busy, 503, "service_unavailable")
+            assert len(started) == 2
+        finally:
+            resume.set()
+    header = "ticket_id,email,name,ticket_type,status,checked_in_at\r\n"
+    assert [(response.status_code, response.text) for response in (stream.result() for stream in streams)] == [
+        (200, header), (200, header),
+    ]
+    again = await asyncio.gather(*(client.get(url, headers=headers(owner)) for _ in range(2)))
+    assert [(response.status_code, response.text) for response in again] == [(200, header), (200, header)]
+
+
 async def test_cover_bytes_validation_replacement_and_visibility(shop):
     client, pool, owner, org = shop
     path, event, _ = await fixture_event(shop, {}, published=False)

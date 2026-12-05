@@ -390,3 +390,25 @@ Known limitations:
 - These are local results from a single arm64 VM in which the client competes with the server for CPU. Native amd64, organizer hardware and fully cold registry downloads were not measured.
 - Startup timing used either prebuilt images or a separate uncached rebuild, not one combined cold run.
 - The numbers describe the application code committed as A09, not `6451860` alone.
+
+## A11 — Final functional compliance
+
+Claude Code (`claude-opus-5-5`) was the sole writer. The run started at `097c6f3`, which matched `origin/main` with a clean tree. Application code is unchanged. A11 adds one test and documentation.
+
+**Sources.** The complete original Build spec is not stored locally as one document. Requirements came from the A01–A08 briefs, which reproduce the operative spec sections, and from Addendum A as reproduced in the A07 brief. Those briefs are in the private record. All 50 functional routes and health map one-to-one to the briefs. Each Addendum A clause maps to a passing test, as shown in the [A11 matrix](REQUIREMENTS.md#a11--final-functional-compliance). No functional defect was found, so no application code was corrected.
+
+**CSV export limit.** The two-export limit is an internal A09 decision, not a published rule. The new test holds two exports open. While they are held, an unauthenticated request gets 401, an outsider gets 404 and a third authorized request gets `503 service_unavailable`. Both held exports then finish with 200 and the CSV header, and two new exports succeed.
+
+**Upgrade lifecycle.** A clean clone at `6451860` (A08, schema 8) was seeded through the HTTP API in the isolated project `gatehouse-a11-upgrade`. The seed created two users, a team, a published event, a paid order with its ledger entry and a webhook. The API was then rebuilt at `097c6f3` on the same volumes. Session, ledger, webhook list, order and CSV responses were byte-identical, and the saved idempotent order creation replayed its original 201 body exactly. The comparison passed again after restarting the API and database. Neither A09 nor A11 adds a migration. The project and its volumes were removed.
+
+**Base-image advisories.** The 126 critical and high findings from the A09 Trivy scans were triaged as follows.
+
+- `postgres:16.16-alpine3.23`: 14 Alpine package findings (OpenSSL, libxml2 and BusyBox) and 26 Go standard-library findings in `gosu`. All have upstream fixes. The database is reachable only on the Compose network, Gatehouse does not use XML functions, and `gosu` only drops privileges at startup. The pinned digest is still the current digest for this tag on Docker Hub, and 16.16 is the newest PostgreSQL 16 release. A newer Alpine 3.24 variant (`16.16-alpine3.24`) exists. It was not checked for the fixed packages.
+- `python:3.12.16-slim-bookworm`: 86 Debian 12 findings. Eighty have no Debian fix or are deferred or marked will-not-fix. They include Kerberos, SQLite, util-linux, ncurses and the zlib minizip CVE. The 6 with fixes are PAM, zstd and zlib. The application does not use PAM, SQLite or minizip, and `psycopg-binary` bundles its own libpq. The pinned digest is still current for both `3.12.16-slim-bookworm` and `3.12-slim-bookworm`.
+- Decision: keep both pins. A newer distribution base (Alpine 3.24 or Debian 13) is a platform change and would need a full Docker, upgrade and benchmark rerun. That is left for a separately authorized change.
+
+**Regression and Docker.** The full Compose suite passed 321 of 321 tests (320 from A10.1 plus 1 new), with 0 failures and 0 skips, in 238.27 s. All three CSV export tests also passed in a separate targeted run. In the isolated project `gatehouse-a11dock`, a prebuilt `up` returned `{"status":"ok"}` on `127.0.0.1:8080` in 3.39 s. The project was then removed with its volumes.
+
+**Performance.** No application code changed, so the A10 benchmark still applies and was not rerun.
+
+**Limitations.** Each per-assignment brief was taken as authoritative for its domain, without comparison against the full original document. Base-image findings remain as triaged above. The A09 security report was not written in A11. CSV exports return 503 when two exports are already streaming in the same API process.

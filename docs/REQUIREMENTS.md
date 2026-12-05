@@ -135,3 +135,16 @@ The source is the founder's December 5 A10 assignment, which applies the publish
 | P02 | §6 latency | p95 < 500 ms for public list, public detail, order detail, organization orders, attendees, ledger and order creation at 50 clients | 2,000 timed requests per route. The highest p95 was 354.59 ms, with 0 unexpected responses |
 | P03 | §7 persisted consistency | After the workload, inventory counters, order states, ticket states, refunds and ledger totals reconcile, and the ledger API summary matches SQL | Benchmark `INVARIANTS`, all zero. The full suite and a repeated run of its concurrency subset passed |
 | P04 | §9 Docker | `up` serves `{"status":"ok"}` on 8080 within 60 s. Data survives restart, and the project-scoped `down -v` resets it | Isolated project `gatehouse-a10dock`. Ready in 3.0–3.2 s with prebuilt images |
+
+## A11 — Final functional compliance
+
+The source is the founder's December 5 A11 assignment. The complete original Build spec is not stored locally as one document. Its operative sections are reproduced in the A01–A08 assignment briefs, and Addendum A is reproduced verbatim in the A07 brief. All of these are kept in the private record. This review therefore uses those briefs, the matrices above and the code as the acceptance standard.
+
+| ID | Scope | Status | Evidence |
+| --- | --- | --- | --- |
+| Z01 | Endpoint inventory: 50 mandatory functional endpoints plus health | VERIFIED | Route decorators map one-to-one to the briefs: identity 11, events 9, orders 7, refunds, ledger and event cancellation 3, waitlist 3, attendees 4, covers 2, teams 7 and webhooks 4. Each has HTTP tests in the full suite. |
+| Z02 | Original specification domains (A02–A06, A08) | VERIFIED | Rows I01–I06, E01–E05, O01–O07, R01–X02, A06-01–A06-09 and W01–W11, all passing in the A11 full suite |
+| Z03 | Addendum A clauses: endpoints, definitions, rules 1–9, managing teams, events and teams, leads and constraints | VERIFIED | Rows T01–T08. Each clause was cross-checked against `tests/test_teams.py` and `tests/test_webhooks.py`. |
+| Z04 | Two-concurrent CSV export limit | VERIFIED, internal decision | Not a published rule. The A06 brief requires only reasonable export memory. A09 caps streaming exports at two per API process to protect the connection pool. `test_csv_export_busy_limit_follows_authorization_and_releases_slots` checks that 401 and 404 come before 503, that a third export gets `503 service_unavailable` and that slots are released afterwards. |
+| Z05 | Upgrade lifecycle from A08 `6451860` to the A10.1 release candidate `097c6f3` | VERIFIED | The same volumes returned byte-identical session, ledger, webhook list, order, CSV and idempotent replay responses after the upgrade and again after restart. See the [engineering log](engineering-log.md#a11--final-functional-compliance). |
+| Z06 | Base-image advisories | Triaged, not changed | See the [engineering log](engineering-log.md#a11--final-functional-compliance) |
