@@ -23,4 +23,4 @@ def _encode(value: Any) -> Any:
 
 
 def json_response(data: Any, *, status_code: int = 200) -> JSONResponse:
-    return JSONResponse(_encode(data), status_code=status_code)
+    return JSONResponse(_encode(data), status_code=status_code, headers={"Cache-Control": "no-store"})

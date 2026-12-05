@@ -40,11 +40,16 @@ def test_migrations_are_repeatable_checksum_bound_and_atomic(tmp_path):
         async with make_pool(Settings.from_env()) as pool:
             await migrate(pool)
             statement = "SELECT version, name, checksum, applied_at FROM schema_migrations ORDER BY version"
-            original = await fetch_one(pool, statement)
+            async with pool.connection() as connection:
+                original = await (await connection.execute(statement)).fetchall()
             first, second = await asyncio.gather(migrate(pool), migrate(pool))
             assert first == second
-            assert original[:3] == first.identity()
-            assert await fetch_one(pool, statement) == original
+            assert original[-1][:3] == first.identity()
+            async with pool.connection() as connection:
+                assert await (await connection.execute(statement)).fetchall() == original
+
+            for path in MIGRATIONS.glob("*.sql"):
+                (tmp_path / path.name).write_bytes(path.read_bytes())
 
             migration_file = tmp_path / first.name
             migration_file.write_bytes((MIGRATIONS / first.name).read_bytes() + b"\n")
@@ -52,13 +57,13 @@ def test_migrations_are_repeatable_checksum_bound_and_atomic(tmp_path):
                 await migrate(pool, tmp_path)
 
             migration_file.write_bytes((MIGRATIONS / first.name).read_bytes())
-            (tmp_path / "0002_test_failure.sql").write_text(
+            (tmp_path / f"{first.version + 1:04d}_test_failure.sql").write_text(
                 "CREATE TABLE a01_failed_migration_probe (id integer);\nSELECT 1 / 0;"
             )
             with pytest.raises(DivisionByZero):
                 await migrate(pool, tmp_path)
             assert await fetch_one(pool, "SELECT to_regclass('a01_failed_migration_probe')") == (None,)
-            assert await fetch_one(pool, "SELECT count(*) FROM schema_migrations") == (1,)
+            assert await fetch_one(pool, "SELECT count(*) FROM schema_migrations") == (len(original),)
 
     asyncio.run(check())
 

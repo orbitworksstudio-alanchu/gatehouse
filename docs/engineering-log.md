@@ -26,4 +26,23 @@ The clean-clone application revision was `313590b551cfd6826377276de1cee512d06364
 - A clean clone made with a restrictive umask copied unreadable application sources into the non-root container. Build steps now normalize source and initialization script permissions.
 - Switched the test client to HTTPX's ASGI transport and changed the migration rollback test to induce a runtime SQL failure after DDL.
 
-Fully cold registry downloads and native amd64 performance were outside the measured passing startup runs. The local classic builder could not select amd64 from the cached multi-platform indexes. The emulated check prebuilt the same sources against the amd64 child digests of those pinned indexes. The health route is the only deployed feature. Identity, tenant enforcement in application routes, ticketing workflows and the persistent delivery worker await their assignments. The original conversation and raw machine evidence remain in private local storage.
+Fully cold registry downloads and native amd64 performance were outside the measured passing startup runs. The local classic builder could not select amd64 from the cached multi-platform indexes. The emulated check prebuilt the same sources against the amd64 child digests of those pinned indexes. Health was the only application route at the A01 checkpoint. The original conversation and raw machine evidence remain in private local storage.
+
+## 2026-12-05 — A02 identity and tenancy
+
+The starting revision was `3bcb03af1cb7a14de49eb8f5beb2ea0887858f03`. One Codex writer used `gpt-6.2-sol` at high effort, verified from native turn metadata.
+
+| Check | Observed result |
+| --- | --- |
+| A01 baseline | 40 passed, 0 failed, 0 skipped on Linux arm64. |
+| A02 and A01 regression | 64 passed, 0 failed, 0 skipped against upgraded PostgreSQL on Linux arm64. The suite includes 24 A02 cases. |
+| Linux amd64 compatibility | 64 passed, 0 failed, 0 skipped in 38.49 s against emulated PostgreSQL on Apple Silicon. The classic builder used the amd64 child digests of the same pinned base images. |
+| In-place database upgrade | Applied migration 0002, preserved the original 0001 checksum and application timestamp, and retained a committed A01 outbox marker. |
+| Fresh Compose and HTTP | Exact `docker compose up` reached health in 3.093 s with cached images. An HTTP smoke test exercised all 11 identity routes through the loopback port on 8080. |
+| Restart and reset | Restart preserved tokens, token revocation, memberships and failed-login state. A database stop returned JSON 503 and access recovered after the database started. Scoped reset reached health in 2.935 s and reapplied both migrations with fresh state. |
+| Concurrent writes | PostgreSQL barriers confirmed simultaneous waiters for duplicate user, slug and membership writes, failed logins and three owner-mutation races. Fourteen overlapping failed logins produced ten 401s and four 429s with eleven stored failures. Every owner race retained exactly one owner. |
+| Log and dependency checks | The Compose log check found none of the test credentials, tokens or Argon2 hash marker in API output. `pip-audit` 2.10.1 reported no known vulnerabilities in either Python lockfile on December 5. |
+
+The first concurrency run showed that waiting login transactions could consume all pool connections. A process-level budget now reserves capacity for other requests, while PostgreSQL still serializes the same email. The first suite also caught a test SQL wildcard error, which was fixed by binding the pattern as a parameter. The A01 migration test now checks the complete migration prefix and injects a failing migration after its current end.
+
+The startup measurements use cached image layers. Base-image advisory coverage and production-scale or native amd64 performance were outside the recorded checks. The private session evidence contains the supplied brief, native session record and verification logs.

@@ -15,11 +15,11 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from gatehouse.api.errors import APIError
 from gatehouse.api.serialization import utc_iso
+from gatehouse.ids import ID_PATTERN
 
 DEFAULT_LIMIT = 50
 MAX_LIMIT = 100
 TOKEN_PATTERN = re.compile(r"[A-Za-z0-9_-]{1,512}")
-ID_PATTERN = re.compile(r"[A-Za-z0-9_-]{32}")
 Item = TypeVar("Item")
 
 

@@ -4,6 +4,7 @@ from collections.abc import Mapping
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
+from psycopg import Error as DatabaseError
 from psycopg import InterfaceError, OperationalError
 from psycopg_pool import PoolClosed, PoolTimeout, TooManyRequests
 from starlette.exceptions import HTTPException
@@ -43,7 +44,7 @@ class APIError(Exception):
         return JSONResponse(
             {"error": {"code": self.code, "message": self.message}},
             status_code=self.status,
-            headers=headers,
+            headers={**(headers or {}), "Cache-Control": "no-store"},
         )
 
 
@@ -91,4 +92,5 @@ def register_error_handlers(app: FastAPI) -> None:
     app.add_exception_handler(RequestValidationError, validation_error_handler)
     for error_type in DATABASE_UNAVAILABLE:
         app.add_exception_handler(error_type, database_error_handler)
+    app.add_exception_handler(DatabaseError, unexpected_error_handler)
     app.add_exception_handler(Exception, unexpected_error_handler)

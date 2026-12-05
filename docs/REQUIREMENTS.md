@@ -16,3 +16,16 @@ Source is the founder's December 5, 2026 A01 Foundation brief. The native record
 | F10 | §§8–9, 12 | Scope limited to foundation, proportionate docs, native evidence preserved privately | README, HARNESS, DECISIONS, roles, engineering log and private session index |
 
 The acceptance revision and measured results are in [engineering-log.md](engineering-log.md). Domain-specific money, access and oversell behavior will be verified when those domains exist.
+
+## A02 — Identity and tenancy
+
+The supplied A02 assignment governs the routes and rules below. The exact brief is preserved in the private session evidence.
+
+| ID | Brief | Observable acceptance | Evidence |
+| --- | --- | --- | --- |
+| I01 | §§4–6 | Register, log in, get the caller and revoke only the active token. Enforce password limits, 24-hour expiry and case-insensitive email uniqueness. | `auth.py`, `models.py`, `test_session_lifecycle_and_password_storage`, password boundary and duplicate-registration tests |
+| I02 | §6 | Commit each failure and throttle on the eleventh within 60 seconds, including across case variants and restart. Correct credentials are blocked until enough failures age out. | `test_login_failure_parity_and_rolling_window`, `test_concurrent_failed_logins_remain_persisted`, Compose restart check |
+| I03 | §§5, 7 | Create and list tenant organizations, enroll owners atomically, validate slugs and limit member management to owners. | `test_org_membership_workflow_and_visibility`, slug and concurrency tests |
+| I04 | §7 | One membership per account per organization, one or more surviving owners and fresh authorization under contention. | `test_concurrent_duplicate_member_creation` and three `test_concurrent_owner_mutations` scenarios with PostgreSQL lock barriers and persisted role assertions |
+| I05 | §§4, 8–10 | Scope cursors to a caller, tenant and list type. Apply 401, 404, 403, 400, then 409 precedence. Share event, order and tenant permission rules. | `test_bound_keyset_pagination`, `test_error_precedence_and_malformed_inputs`, `test_shared_permissions` |
+| I06 | §§11–12 | Pass A01 and A02 tests. Verify all eleven endpoints on port 8080, fresh bootstrap and A01 upgrade, restart durability and isolated volume reset. | [Engineering log](engineering-log.md#a02--identity-and-tenancy) and private Docker evidence |

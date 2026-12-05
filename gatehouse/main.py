@@ -13,6 +13,8 @@ from gatehouse.api.serialization import json_response
 from gatehouse.config import Settings
 from gatehouse.db.migrate import migrate
 from gatehouse.db.transactions import make_pool
+from gatehouse.identity.auth import PasswordWork
+from gatehouse.identity.routes import router as identity_router
 
 router = APIRouter(prefix="/api")
 
@@ -45,6 +47,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             app.state.pool = pool
             app.state.settings = config
             app.state.cursors = CursorCodec(config.cursor_key)
+            passwords = PasswordWork()
+            await passwords.initialize()
+            app.state.passwords = passwords
             yield
         finally:
             await pool.close()
@@ -59,6 +64,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     register_error_handlers(app)
     app.include_router(router)
+    app.include_router(identity_router)
     return app
 
 

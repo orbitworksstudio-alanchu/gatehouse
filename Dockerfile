@@ -13,7 +13,7 @@ COPY gatehouse ./gatehouse
 RUN chmod -R a+rX ./gatehouse
 USER 10001:10001
 EXPOSE 8080
-CMD ["python", "-m", "uvicorn", "gatehouse.main:app", "--host", "0.0.0.0", "--port", "8080", "--no-proxy-headers", "--no-server-header"]
+CMD ["python", "-m", "uvicorn", "gatehouse.main:app", "--host", "0.0.0.0", "--port", "8080", "--no-proxy-headers", "--no-server-header", "--no-access-log"]
 
 FROM app AS tests
 USER root
