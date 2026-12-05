@@ -138,3 +138,37 @@ Refunds in one organization serialize on the organization guard by design, which
 - Promotion uses the ticket-type price at promotion time and ignores ticket sales-window bounds, but not event start.
 - After event start, waiters remain listed with no promotion.
 - The ledger and other lists order by insertion time, as in earlier assignments.
+
+## A06 — Attendees and check-in
+
+On December 5 at 12:43 EST, local and private remote `main` matched at `37e5ff54462531763c0d13be443a0bb375fc80ce` with a clean checkout. A05 implementation commit `cd166280dde6d197554771ff8db1c0dd1912e684` and its verification commit were present. The inherited suite passed 172 of 172 cases on isolated PostgreSQL. Codex was the sole A06 writer. The native turn metadata records `gpt-6.2-sol` at high effort.
+
+Migration 0006 adds `tickets.checked_in_at`, permits zero-value refund ledger entries and adds PostgreSQL cover storage. The six A06 routes use the existing organization and event guards. Check-in updates a valid ticket and appends one logical outbox row. Attendee import issues orderless, zero-price tickets against sold inventory. It processes expired holds and FIFO promotions before accepting stock demand. Export streams every status with formula-safe text. PNG/JPEG validation, storage and public visibility follow [D14](../DECISIONS.md#d14--attendees-cover-media-and-a05-alignment-a06). [D15](../DECISIONS.md#d15--a07-outbox-contract) defines the five A07 topics.
+
+### Correctness and concurrency
+
+- Fifty overlapping scanners returned one 200 and 49 `already_checked_in` responses. One transition and one code-free `ticket.checked_in` row were persisted.
+- The tests observed both race orders for refunds and cancellation. Scan-first forced an ordinary refund to return `ticket_checked_in`. Refund-first voided the ticket and made the scan return `ticket_void`. Event cancellation voided the ticket and fully reconciled its original 500-cent purchase in both orders, retaining a successful prior check-in timestamp.
+- Eight competing imports produced one atomic success and seven `sold_out` responses. The successful import issued eight tickets across two types. Import versus public order allowed only one acquisition. Import versus overdue-hold repair reserved the released unit for the first queued user and left the next user waiting.
+- Import-first and cancel-first trials ended with zero active complimentary tickets and zero financial entries for complimentary tickets. Ten concurrent cover replacements left one complete image, with media type matching the persisted bytes.
+- Functional tests exercised 1,000 accepted rows, 1,001 rejected rows, both exact file-byte limits and chunked oversize requests, Unicode, quoted multiline records, literal wildcard characters, all attendee states, cross-tenant denial, and a 112-ticket export.
+- A05's ordinary zero-refund path now writes one ledger entry and preserves exact replay. On A05→A06 upgrade, existing positive entries and a historical zero-value refund's saved replay were preserved byte for byte where applicable. A06 promotes existing waiters after event start on order cancellation, expiry and refund. Both late public purchase and late waitlist join remain closed.
+- The first attendee test run exposed an uncontrolled underscore in a synthetic buyer's randomized email. The search had correctly matched it literally. The fixture now excludes underscores from that unrelated email. The initial migration probe used a corrupt PNG fixture, which the API rejected. A CRC-valid fixture completed the probe.
+
+### Runtime and security
+
+The A05 upgrade used PostgreSQL 16.16 on the existing disposable volumes. SQL reported schema version 5 before upgrade and version 6 afterward. A05 order detail, both refund replay bodies and historical ledger matched. A full database and API restart preserved A06 import, check-in time, duplicate check-in rejection, CSV export and exact image bytes. The logical check-in event appeared once.
+
+`pip-audit` 2.10.1 reported no known vulnerabilities in both hash-locked Python requirements files. The scoped security review inspected authorization before decoding, parameterized SQL, guarded state and inventory, upload budgets and decoder isolation, CSV output escaping and allowlisted outbox payloads.
+
+### Preliminary attendee latency
+
+The probe ran through TCP in the local Linux arm64 Colima VM with four virtual CPUs and 5.8 GiB RAM. Ten CSV uploads issued 10,000 synthetic tickets to one published event. PostgreSQL confirmed 10,000 distinct codes, zero orders or held units, and 10,000 sold units. The probe ran 20 serial requests, a 10-client warm-up and three timed waves of 50 clients per scenario. Times are nearest-rank p95.
+
+| Workload | Serial p95 | Concurrent p95 | Timed requests | Errors |
+| --- | ---: | ---: | ---: | ---: |
+| First page, 50 results | 3.15 ms | 96.62 ms | 150 | 0 |
+| Cursor page, 100 results | 5.20 ms | 130.45 ms | 150 | 0 |
+| Case-insensitive filter matching the final 200 tickets, 50 results | 7.68 ms | 149.34 ms | 150 | 0 |
+
+The runs used local, warm-cache arm64 containers. Organizer benchmark data, native amd64 execution and base-image advisory coverage remain outside this run. Historical check-ins can lack a timestamp if they predate migration 0006. CSV export holds a database cursor while streaming and inherits the connection and transaction timeouts. Raw evidence and the active native session snapshot are kept privately.

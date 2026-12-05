@@ -4,6 +4,7 @@ import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 
+from anyio import CapacityLimiter
 from fastapi import APIRouter, FastAPI, Request
 from psycopg.errors import UndefinedTable
 from starlette.responses import JSONResponse
@@ -11,14 +12,16 @@ from starlette.responses import JSONResponse
 from gatehouse.api.errors import APIError, register_error_handlers
 from gatehouse.api.pagination import CursorCodec
 from gatehouse.api.serialization import json_response
+from gatehouse.attendees.routes import router as attendees_router
 from gatehouse.config import Settings
 from gatehouse.db.migrate import migrate
 from gatehouse.db.transactions import make_pool
+from gatehouse.events.covers import router as covers_router
 from gatehouse.events.routes import router as events_router
+from gatehouse.finance.routes import router as finance_router
 from gatehouse.identity.auth import PasswordWork
 from gatehouse.identity.routes import router as identity_router
 from gatehouse.orders.expiry import run_expiry
-from gatehouse.finance.routes import router as finance_router
 from gatehouse.orders.routes import router as orders_router
 from gatehouse.waitlist import service as waitlist
 from gatehouse.waitlist.routes import router as waitlist_router
@@ -55,6 +58,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             app.state.settings = config
             waitlist.configure(config.order_hold_seconds)
             app.state.cursors = CursorCodec(config.cursor_key)
+            app.state.cover_decoders = CapacityLimiter(2)
             passwords = PasswordWork()
             await passwords.initialize()
             app.state.passwords = passwords
@@ -83,6 +87,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(orders_router)
     app.include_router(finance_router)
     app.include_router(waitlist_router)
+    app.include_router(attendees_router)
+    app.include_router(covers_router)
     return app
 
 

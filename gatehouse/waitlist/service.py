@@ -24,15 +24,13 @@ async def promote_waitlist(connection: AsyncConnection, event: dict, ticket_type
     """Allocate available units to waiting users in FIFO order before the releasing commit.
 
     The caller holds the event lock and the locks on every listed ticket type. Promotion stops for
-    cancelled, unpublished or started events. Returns the number of promoted users.
+    cancelled or unpublished events. Existing waiters retain priority after the start.
     """
     require_transaction(connection)
     if event["status"] != "published" or not ticket_type_ids:
         return 0
     result = await connection.execute("SELECT clock_timestamp()")
     (now,) = await result.fetchone()
-    if now >= event["starts_at"]:
-        return 0
     promoted = 0
     types = await ticket_types_by_id(connection, event["id"], ticket_type_ids)
     for ticket_id, ticket in sorted(types.items()):

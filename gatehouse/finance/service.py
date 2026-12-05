@@ -40,7 +40,7 @@ def public_entry(entry: dict) -> dict:
 async def record_refund(
     connection: AsyncConnection, order: dict, tickets: list[dict], *, reason: str,
 ) -> dict:
-    """Persist one refund, its tickets, a positive ledger entry when money moves and order.refunded."""
+    """Record every ordinary refund, and cancellation refunds with financial movement."""
     amount = sum(ticket["unit_price_cents"] for ticket in tickets)
     ticket_ids = sorted(ticket["id"] for ticket in tickets)
     async with connection.cursor(row_factory=dict_row) as cursor:
@@ -53,7 +53,7 @@ async def record_refund(
         INSERT INTO refund_tickets (ticket_id, refund_id, order_id, unit_price_cents)
         SELECT t.id, %s, %s, t.price FROM unnest(%s::text[], %s::bigint[]) AS t(id, price)
     """, (refund["id"], order["id"], [t["id"] for t in tickets], [t["unit_price_cents"] for t in tickets]))
-    if amount:
+    if amount or reason == "refund":
         await append_entry(
             connection, organization_id=order["organization_id"], order_id=order["id"],
             entry_type="refund", amount_cents=amount, refund_id=refund["id"],

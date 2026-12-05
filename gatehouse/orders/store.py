@@ -90,22 +90,32 @@ async def issue_tickets(
     require_transaction(connection)
     units = (item for item in items for _ in repeat(None, item["quantity"]))
     tickets = []
-    async with connection.cursor(row_factory=dict_row) as cursor:
-        while batch := list(islice(units, 2048)):
-            await cursor.execute("""
-                INSERT INTO tickets (event_id, order_id, holder_email, holder_name,
-                                     id, code, ticket_type_id, unit_price_cents)
-                SELECT %s, %s, %s, %s, unit.*
-                FROM unnest(%s::text[], %s::text[], %s::text[], %s::bigint[]) AS unit
-                RETURNING *
-            """, (
-                event_id, order_id, holder_email.lower(), holder_name,
-                [new_id() for _ in batch], [new_id() for _ in batch],
-                [item["ticket_type_id"] for item in batch],
-                [item["unit_price_cents"] for item in batch],
-            ))
-            tickets.extend(await cursor.fetchall())
+    while batch := list(islice(units, 2048)):
+        tickets.extend(await insert_ticket_batch(connection, event_id, order_id, [
+            (item["ticket_type_id"], item["unit_price_cents"], holder_email, holder_name) for item in batch
+        ]))
     return sorted(tickets, key=lambda row: (row["created_at"], row["id"]))
+
+
+async def insert_ticket_batch(
+    connection: AsyncConnection, event_id: str, order_id: str | None,
+    units: list[tuple[str, int, str, str]],
+) -> list[dict]:
+    """Issue a nonempty batch of (type, original price, email, name) after accounting for inventory."""
+    require_transaction(connection)
+    ticket_types, prices, emails, names = zip(*units)
+    async with connection.cursor(row_factory=dict_row) as cursor:
+        await cursor.execute("""
+            INSERT INTO tickets (event_id, order_id, id, code, ticket_type_id,
+                                 unit_price_cents, holder_email, holder_name)
+            SELECT %s, %s, unit.*
+            FROM unnest(%s::text[], %s::text[], %s::text[], %s::bigint[], %s::text[], %s::text[]) AS unit
+            RETURNING *
+        """, (
+            event_id, order_id, [new_id() for _ in units], [new_id() for _ in units],
+            list(ticket_types), list(prices), [email.lower() for email in emails], list(names),
+        ))
+        return await cursor.fetchall()
 
 
 async def tickets_for_order(connection: AsyncConnection, order_id: str) -> list[dict]:

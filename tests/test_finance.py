@@ -231,7 +231,8 @@ async def test_ledger_pagination_isolation_free_orders_and_append_only(shop):
     assert refunded.status_code == 201
     free_refund = await refund(client, org, free_order["order"], owner, [free_order["tickets"][0]["id"]])
     assert free_refund.status_code == 201 and free_refund.json()["refund"]["amount_cents"] == 0
-    assert await query(pool, "SELECT count(*) FROM ledger_entries WHERE order_id = %s", (free_order["order"]["id"],)) == [(0,)]
+    assert await query(pool, "SELECT type, amount_cents FROM ledger_entries WHERE order_id = %s",
+                       (free_order["order"]["id"],)) == [("refund", 0)]
 
     other_path_event = await fixture_event((client, pool, outsider, other_org), {"price_cents": 999})
     await bought(client, other_path_event[1], buyer, other_path_event[2][0])
@@ -248,14 +249,14 @@ async def test_ledger_pagination_isolation_free_orders_and_append_only(shop):
         assert_error(await ledger(client, other_org, outsider, cursor=cursor), 400, "validation_error")
         assert_error(await client.get(f"/api/orgs/{org['id']}/orders", headers=headers(owner), params={"cursor": cursor}),
                      400, "validation_error")
-    assert len(seen) == 6 and len({item["id"] for item in seen}) == 6
+    assert len(seen) == 7 and len({item["id"] for item in seen}) == 7
     assert [(i["created_at"], i["id"]) for i in seen] == sorted((i["created_at"], i["id"]) for i in seen)
     assert (await ledger(client, other_org, outsider)).json()["summary"] == {
         "gross_cents": 999, "refunded_cents": 0, "net_cents": 999}
     for limit in ("0", "-1", "x", "1.5"):
         assert_error(await ledger(client, org, owner, limit=limit), 400, "validation_error")
     assert_error(await ledger(client, org, owner, cursor="garbage"), 400, "validation_error")
-    assert len((await ledger(client, org, owner, limit="5000")).json()["items"]) == 6
+    assert len((await ledger(client, org, owner, limit="5000")).json()["items"]) == 7
     with pytest.raises(ObjectNotInPrerequisiteState):
         await query(pool, "UPDATE ledger_entries SET amount_cents = 1 WHERE organization_id = %s", (org["id"],))
     with pytest.raises(ObjectNotInPrerequisiteState):

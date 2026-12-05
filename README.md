@@ -1,6 +1,6 @@
 # Gatehouse
 
-Gatehouse is the backend API for a multi-tenant event ticketing system. It supports authentication, organizations, memberships, event management, public discovery, ticket inventory, orders, mock payments, ticket issuance, refunds, a financial ledger, FIFO waitlists with automatic promotion and coordinated event cancellation.
+Gatehouse is the backend API for a multi-tenant event ticketing system. It supports authentication, organization and event management, public discovery, ticket inventory, orders, mock payments, refunds, a financial ledger, FIFO waitlists, coordinated event cancellation, ticket check-in, attendee CSV import and export, and event covers.
 
 ## Run
 
@@ -26,11 +26,11 @@ With this project's Compose services running:
 docker compose run --rm --build tests
 ```
 
-Run the suite against a disposable Gatehouse project. It uses PostgreSQL to verify sessions, tenant isolation, error precedence, pagination and concurrent writes. The suite also checks event publication, DST conversion, readiness and migrations. Order and finance tests use real TCP requests with PostgreSQL lock barriers to verify concurrency and reconcile persisted inventory, ledger totals, refunds, waitlist priority and outbox events.
+Run the suite against a disposable Gatehouse project. It uses PostgreSQL to verify sessions, tenant isolation, error precedence, pagination and concurrent writes. The suite also checks event publication, DST conversion, readiness and migrations. Order, finance and attendee tests use real TCP requests with PostgreSQL lock barriers to verify concurrency and reconcile persisted inventory, ticket states, ledger totals, waitlist priority and outbox events.
 
 ## Identity API
 
-Send JSON to routes with a body. Protected routes take an `Authorization: Bearer <token>` header. The registration or login response provides the token. User objects contain `id`, `email`, `name` and `created_at`. An organization contains `id`, `name`, `slug` and `created_at`.
+Send JSON for structured request bodies and multipart form data for file uploads. Protected routes take an `Authorization: Bearer <token>` header. The registration or login response provides the token. User objects contain `id`, `email`, `name` and `created_at`. An organization contains `id`, `name`, `slug` and `created_at`.
 
 | Method and path | Access | Body | Success |
 | --- | --- | --- | --- |
@@ -108,11 +108,34 @@ Send 1–255 printable ASCII characters as the creation key. A matching key and 
 
 Refunds apply to tickets of a `paid` or `partially_refunded` order. The amount is the sum of the selected tickets' original purchase prices. Refunded tickets become `void`, their inventory is released and the order becomes `refunded` once every ticket is void, otherwise `partially_refunded`. A ticket from another order returns `400 validation_error`. A void ticket returns `409 already_refunded` and a checked-in ticket returns `409 ticket_checked_in`. Any failure refunds nothing. Duplicate IDs in one request count once. Keys behave like order keys: a matching key and ticket set replay the original 201, a different request with the same key returns `409 idempotency_conflict`, and a failed request leaves the key unused. A refund object contains `id`, `order`, sorted `ticket_ids`, `amount_cents` and `created_at`.
 
-Ledger items contain `id`, `org`, `order`, `type` (`payment` or `refund`), a positive `amount_cents` and `created_at`, oldest first. `summary` covers the whole organization: `gross_cents` is the sum of payments, `refunded_cents` the sum of refunds and `net_cents` their difference. Free orders and zero-value refunds create no ledger entry.
+Ledger items contain `id`, `org`, `order`, `type` (`payment` or `refund`), `amount_cents` and `created_at`, oldest first. Every successful ordinary refund creates one ledger entry, including refunds for zero cents. Replays return the original response. `summary` reports the sum of payments as `gross_cents`, the sum of refunds as `refunded_cents` and the difference as `net_cents`. Issuing a free order creates no payment entry.
 
-A waitlist accepts a user while the ticket type has zero remaining units and the event has not started. Positions start at 1 and are first come, first served. Joining twice returns `409 already_on_waitlist`, available inventory returns `409 not_sold_out` and a started event returns `409 sales_closed`. When a cancellation, expiry, refund or capacity increase frees units, the same transaction promotes the first waiting users. Each user receives a one-ticket order: a pending hold for `ORDER_HOLD_SECONDS` or, for a free ticket, a paid order with its ticket. Users behind them move forward. Released units become public only after the waitlist is empty.
+A waitlist accepts a user while the ticket type has zero remaining units and the event has not started. Positions start at 1 and are first come, first served. Joining twice returns `409 already_on_waitlist`, available inventory returns `409 not_sold_out` and a started event returns `409 sales_closed`. When an order cancellation, expiry, refund or capacity increase frees units, the same transaction promotes the first waiting users, including after event start. Each promoted user receives a one-ticket order with a pending hold for `ORDER_HOLD_SECONDS` or a paid order with the issued ticket if the price is zero. Released units become available for other acquisitions once the queue is empty. Public purchases and new waitlist joins close at event start.
 
-Cancelling an event is permanent and allowed for draft, published and started events. It voids every remaining ticket, including checked-in ones, refunds each paid ticket not already refunded, cancels pending orders, clears waitlists without promoting anyone and removes the event from public routes. A second cancellation returns `409 event_cancelled`. Outbox events `order.refunded`, `waitlist.promoted` and `event.cancelled` commit with their changes and carry IDs and amounts only. Delivery is not yet implemented.
+Cancelling an event is permanent and allowed for draft, published and started events. It voids every remaining ticket, including checked-in and complimentary tickets, refunds original paid amounts, cancels pending orders, clears waitlists without promoting anyone and removes the event from public routes. A second cancellation returns `409 event_cancelled`. Voiding a complimentary ticket releases its sold unit without creating a refund or ledger entry.
+
+## Check-in, attendees and covers
+
+In this table, `E` stands for `/api/orgs/{orgId}/events/{eventId}`.
+
+| Method and path | Access | Input | Success |
+| --- | --- | --- | --- |
+| `POST E/check-in` | Owner or staff | `{"code":"…"}` | 200 `{ticket}` |
+| `GET E/attendees` | Owner or staff | Optional `q`, `limit`, `cursor` | 200 `{items, next_cursor}` |
+| `POST E/attendees/import` | Owner or staff | Multipart `file` field with UTF-8 CSV | 200 `{imported, errors}` |
+| `GET E/attendees.csv` | Owner or staff | — | 200 `text/csv` |
+| `PUT E/cover` | Owner or staff | Multipart `file` field with PNG or JPEG | 200 `{cover_url}` |
+| `GET /api/events/{eventId}/cover` | Public, published event | — | 200 PNG or JPEG bytes |
+
+Check-in moves a valid ticket to `checked_in`, records the PostgreSQL UTC time in `checked_in_at` and leaves inventory unchanged. It returns `409 already_checked_in` or `409 ticket_void` for those states and `404 not_found` for codes outside the event or unknown codes. The attendee list includes all ticket states and holder information. It uses oldest-first pagination, with cursors tied to the organization, event, caller and `q`. Search is a case-insensitive substring match on holder name or email. `%` and `_` are literal characters.
+
+CSV imports accept up to 1,048,576 file bytes and 1,000 data rows following the exact header `email,name,ticket_type`. Names are preserved and emails use the same lowercase normalization as registration. Ticket-type names are exact and case-sensitive. A blank or invalid row or an unknown or ambiguous ticket type produces a row-numbered error. Repeated attendees can receive one ticket per valid row. Each complimentary ticket consumes a sold unit and has zero original price and a null order. Insufficient inventory yields `409 sold_out` before any import ticket is issued. Cancelled events reject import with `409 event_cancelled`.
+
+CSV export streams all event tickets with columns `ticket_id,email,name,ticket_type,status,checked_in_at`. Values that spreadsheet apps may interpret as formulas are prefixed with an apostrophe in the export. Stored names, email and ticket types retain their original values.
+
+Covers are limited to 5,242,880 file bytes and stored in PostgreSQL. The server detects and decodes PNG or JPEG from the bytes, up to 25 million total decoded pixels across at most 100 frames. Each upload replaces the previous image atomically. An event has `cover_url: null` until its first upload. Public retrieval returns the detected image type and returns `404 not_found` for a draft, cancelled, missing, or coverless event. Imports and covers enforce their file limits and a separate 64 KiB allowance for multipart framing and fields.
+
+The API records five transactional outbox topics for A07 delivery. See [the outbox contract](DECISIONS.md#d15--a07-outbox-contract).
 
 ## Architecture
 
@@ -121,7 +144,8 @@ Cancelling an event is permanent and allowed for draft, published and started ev
 | `gatehouse/main.py` | API assembly, lifespan and database-backed readiness |
 | `gatehouse/api/` | Public error envelope, request parsing, keyset pagination and serialization |
 | `gatehouse/db/` | Connection pool, transactions, migrations, idempotency, ledger and outbox |
-| `gatehouse/events/` | Event lifecycle, discovery, timezone conversion and ticket inventory |
+| `gatehouse/events/` | Event lifecycle, discovery, timezone conversion, inventory and cover storage |
+| `gatehouse/attendees/` | Check-in, attendee listings, complimentary import and CSV export |
 | `gatehouse/orders/` | Acquisition, payment, settlement, ticket issuance, cancellation, expiry and the inventory release boundary |
 | `gatehouse/finance/` | Refunds, the organization ledger and coordinated event cancellation |
 | `gatehouse/waitlist/` | FIFO waitlist membership and in-transaction promotion |
@@ -129,4 +153,4 @@ Cancelling an event is permanent and allowed for draft, published and started ev
 | `docker/` | Automatic random credentials and application database role |
 | `tests/` | Contract and PostgreSQL integration tests |
 
-Gatehouse is a modular monolith. The [engineering decisions](DECISIONS.md) describe shared authorization and PostgreSQL transaction conventions. The [requirements matrix](docs/REQUIREMENTS.md) connects A01 through A05 to implementation and checks. The [engineering log](docs/engineering-log.md) records observed acceptance results.
+Gatehouse is a modular monolith. The [engineering decisions](DECISIONS.md) describe shared authorization and PostgreSQL transaction conventions. The [requirements matrix](docs/REQUIREMENTS.md) connects A01 through A06 to implementation and checks. The [engineering log](docs/engineering-log.md) records observed acceptance results.

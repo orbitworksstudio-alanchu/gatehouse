@@ -12,6 +12,7 @@ from gatehouse.api.pagination import CursorScope, Position, make_page, page_inpu
 from gatehouse.api.serialization import json_response
 from gatehouse.db.transactions import transaction
 from gatehouse.events import models, store
+from gatehouse.events.access import require_event_access
 from gatehouse.identity.auth import authenticate
 from gatehouse.identity.organizations import lock_org_access, require_org_access
 from gatehouse.identity.permissions import OrgAction, not_found, require_org_permission, require_published_event
@@ -29,20 +30,13 @@ async def event_write(
     principal = await authenticate(request)
     pool = request.app.state.pool
     async with pool.connection() as connection:
-        org = await require_org_access(connection, org_id, principal.user_id)
-        if event_id is not None:
-            await store.require_event(connection, event_id, organization_id=org_id)
-        if ticket_type_id is not None:
-            await store.require_ticket_type(connection, event_id, ticket_type_id)
-        require_org_permission(org.role, action)
+        await require_event_access(connection, org_id, principal.user_id, action,
+                                   event_id=event_id, ticket_type_id=ticket_type_id)
     body = await read_body(request, max_bytes=DEFAULT_BODY_BYTES)
     async with transaction(pool) as connection:
-        org = await lock_org_access(connection, org_id, principal.user_id)
-        event = None
+        event = await require_event_access(connection, org_id, principal.user_id, action,
+                                           event_id=event_id, for_update=True)
         ticket = None
-        if event_id is not None:
-            event = await store.lock_event_for_write(connection, org_id, event_id)
-        require_org_permission(org.role, action)
         if ticket_type_id is not None:
             types = await expire_event_orders(connection, event, requested_types={ticket_type_id})
             ticket = types.get(ticket_type_id)
