@@ -1,7 +1,8 @@
 """FastAPI application and database-backed readiness endpoint."""
 
+import asyncio
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 
 from fastapi import APIRouter, FastAPI, Request
 from psycopg.errors import UndefinedTable
@@ -16,6 +17,8 @@ from gatehouse.db.transactions import make_pool
 from gatehouse.events.routes import router as events_router
 from gatehouse.identity.auth import PasswordWork
 from gatehouse.identity.routes import router as identity_router
+from gatehouse.orders.expiry import run_expiry
+from gatehouse.orders.routes import router as orders_router
 
 router = APIRouter(prefix="/api")
 
@@ -51,7 +54,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             passwords = PasswordWork()
             await passwords.initialize()
             app.state.passwords = passwords
-            yield
+            expiry = asyncio.create_task(run_expiry(pool), name="order-expiry")
+            try:
+                yield
+            finally:
+                expiry.cancel()
+                with suppress(asyncio.CancelledError):
+                    await expiry
         finally:
             await pool.close()
 
@@ -67,6 +76,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(router)
     app.include_router(identity_router)
     app.include_router(events_router)
+    app.include_router(orders_router)
     return app
 
 

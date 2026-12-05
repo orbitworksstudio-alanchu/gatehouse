@@ -10,6 +10,7 @@ class OrgAction(StrEnum):
     VIEW_ORG = "view_org"
     VIEW_MEMBERS = "view_members"
     VIEW_EVENTS = "view_events"
+    VIEW_ORDERS = "view_orders"
     EDIT_EVENTS = "edit_events"
     PUBLISH_EVENTS = "publish_events"
     EDIT_TICKET_TYPES = "edit_ticket_types"
@@ -26,7 +27,8 @@ class OrgAction(StrEnum):
 
 
 STAFF_ACTIONS = frozenset({
-    OrgAction.VIEW_ORG, OrgAction.VIEW_MEMBERS, OrgAction.VIEW_EVENTS, OrgAction.EDIT_EVENTS,
+    OrgAction.VIEW_ORG, OrgAction.VIEW_MEMBERS, OrgAction.VIEW_EVENTS, OrgAction.VIEW_ORDERS,
+    OrgAction.EDIT_EVENTS,
     OrgAction.PUBLISH_EVENTS, OrgAction.EDIT_TICKET_TYPES, OrgAction.CHECK_IN,
     OrgAction.VIEW_ATTENDEES, OrgAction.IMPORT_CSV, OrgAction.EXPORT_CSV, OrgAction.UPLOAD_COVERS,
 })
@@ -72,6 +74,6 @@ def require_order_access(
     """Use the role of the actor in the organization that owns the order's event."""
     own_order = actor_id == buyer_id
     if not own_order:
-        require_org_permission(tenant_role, OrgAction.VIEW_EVENTS)
+        require_org_permission(tenant_role, OrgAction.VIEW_ORDERS)
     if not isinstance(action, OrderAction) or (not own_order and action != OrderAction.VIEW):
         raise forbidden()

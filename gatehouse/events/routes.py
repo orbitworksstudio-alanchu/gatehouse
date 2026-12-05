@@ -14,7 +14,8 @@ from gatehouse.db.transactions import transaction
 from gatehouse.events import models, store
 from gatehouse.identity.auth import authenticate
 from gatehouse.identity.organizations import lock_org_access, require_org_access
-from gatehouse.identity.permissions import OrgAction, require_org_permission
+from gatehouse.identity.permissions import OrgAction, not_found, require_org_permission, require_published_event
+from gatehouse.orders.expiry import expire_event_orders, has_overdue_orders
 
 router = APIRouter(prefix="/api")
 
@@ -40,9 +41,12 @@ async def event_write(
         ticket = None
         if event_id is not None:
             event = await store.lock_event_for_write(connection, org_id, event_id)
-        if ticket_type_id is not None:
-            ticket = await store.require_ticket_type(connection, event_id, ticket_type_id, for_update=True)
         require_org_permission(org.role, action)
+        if ticket_type_id is not None:
+            types = await expire_event_orders(connection, event, requested_types={ticket_type_id})
+            ticket = types.get(ticket_type_id)
+            if ticket is None:
+                raise not_found()
         yield connection, event, ticket, body
 
 
@@ -91,13 +95,7 @@ async def organization_events(request: Request, orgId: str) -> JSONResponse:
 @router.get("/orgs/{orgId}/events/{eventId}")
 async def organization_event(request: Request, orgId: str, eventId: str) -> JSONResponse:
     principal = await authenticate(request)
-    async with transaction(request.app.state.pool) as connection:
-        await connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-        org = await require_org_access(connection, orgId, principal.user_id)
-        event = await store.require_event(connection, eventId, organization_id=orgId)
-        require_org_permission(org.role, OrgAction.VIEW_EVENTS)
-        tickets = await store.list_ticket_types(connection, eventId)
-    return event_detail(event, tickets)
+    return await inventory_detail(request, eventId, org_id=orgId, actor_id=principal.user_id)
 
 
 @router.patch("/orgs/{orgId}/events/{eventId}")
@@ -132,7 +130,15 @@ async def update_ticket_type(request: Request, orgId: str, eventId: str, ttId: s
         request, orgId, OrgAction.EDIT_TICKET_TYPES, event_id=eventId, ticket_type_id=ttId,
     ) as (connection, event, ticket, body):
         values = models.ticket_values(write_data(request, body, models.ticket_input(ticket)))
-        updated = await store.update_ticket_type(connection, event, ticket, values)
+        conflict = None
+        try:
+            updated = await store.update_ticket_type(connection, event, ticket, values)
+        except APIError as error:
+            if error.code != "quantity_below_sold":
+                raise
+            conflict = error
+    if conflict is not None:
+        raise conflict
     return json_response({"ticket_type": models.public_ticket_type(updated)})
 
 
@@ -148,8 +154,33 @@ async def public_events(request: Request) -> JSONResponse:
 
 @router.get("/events/{eventId}")
 async def public_event(request: Request, eventId: str) -> JSONResponse:
-    async with transaction(request.app.state.pool) as connection:
+    return await inventory_detail(request, eventId)
+
+
+async def inventory_detail(
+    request: Request, event_id: str, *, org_id: str | None = None, actor_id: str | None = None,
+) -> JSONResponse:
+    pool = request.app.state.pool
+    async with transaction(pool) as connection:
         await connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-        event = await store.require_event(connection, eventId, published_only=True)
-        tickets = await store.list_ticket_types(connection, eventId)
+        if org_id is not None:
+            org = await require_org_access(connection, org_id, actor_id)
+            require_org_permission(org.role, OrgAction.VIEW_EVENTS)
+        event = await store.require_event(connection, event_id, organization_id=org_id, published_only=org_id is None)
+        overdue = await has_overdue_orders(connection, event_id)
+        if not overdue:
+            tickets = await store.list_ticket_types(connection, event_id)
+    if not overdue:
+        return event_detail(event, tickets)
+
+    # Only stale snapshots take the write path. Recheck access before releasing holds.
+    async with transaction(pool) as connection:
+        if org_id is not None:
+            org = await lock_org_access(connection, org_id, actor_id)
+            require_org_permission(org.role, OrgAction.VIEW_EVENTS)
+        event = await store.lock_event_for_write(connection, event["organization_id"], event_id)
+        if org_id is None:
+            require_published_event(published=event["status"] == "published")
+        await expire_event_orders(connection, event)
+        tickets = await store.list_ticket_types(connection, event_id)
     return event_detail(event, tickets)

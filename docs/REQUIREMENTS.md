@@ -42,3 +42,17 @@ The supplied A03 assignment governs the routes and rules below. The exact brief 
 | E04 | §§4, 10–12 | JSON errors, visibility and validation precedence, nested tenant scope, current role after lock contention, stable and scoped opaque cursors | `test_precedence_and_malformed_input`, lifecycle test, `test_stale_membership_is_rechecked_after_writer_waits`, `test_pagination_scope_tamper_ties_and_limits`, shared A01/A02 tests |
 | E05 | §§11, 13 | Preserved A02 data on upgrade, new schema on fresh Compose, HTTP health, restart durability, bounded public discovery probe | [Engineering log](engineering-log.md#a03--events-and-inventory) |
 | E06 | §§5–6, 9, 14 | Shared locks, inventory and sales interfaces are available. Orders, coordinated cancellation, refunds, expiry, waitlist promotion and cover storage have downstream acceptance tests. | `events/store.py`, D08, D09. Downstream acceptance deferred. |
+
+## A04 — Transaction engine
+
+Source is the founder's December 5 A04 assignment, retained in the private record. A05, A06 and A07 have separate acceptance gates.
+
+| ID | Brief | Observable acceptance | Implementation and evidence |
+| --- | --- | --- | --- |
+| O01 | §§4–7, 13 | Authenticated all-or-nothing purchase, normalized and priced server-side, published visibility, sales cutoff, typed quantities and per-type limits | `orders/routes.py`, `orders/service.py`, A04 functional tests |
+| O02 | §8 | Buyer- and operation-scoped durable replay, identical status and body, no key on failure, concurrent and cross-event isolation | `db/idempotency.py`, A04 tests B, C and J and restart probe |
+| O03 | §§9–11, 14 | Mock card outcomes, atomic held-to-sold conversion, exact ticket counts, one payment and one secret-free outbox event, free issuance | Migration 0004, `db/ledger.py`, `orders/store.py`, A04 tests D and E |
+| O04 | §§7, 12 | Durable background expiry, database-clock deadline after contention, cancellation and release, stale availability repair, restart recovery | `orders/expiry.py`, `orders/inventory.py`, event detail and quantity integration, A04 tests E, F, H and I |
+| O05 | §§4, 13, 15 | All seven endpoints, buyer and member visibility, action precedence, holder-email selection, scoped oldest-first cursors and batched items | `orders/routes.py`, shared pagination, A04 tenant and pagination tests |
+| O06 | §§16–18 | Real TCP/PostgreSQL races A–J with persisted counter reconciliation, full regression, upgrade and fresh Compose, continued operation after restarting | `tests/test_orders.py` and [A04 engineering evidence](engineering-log.md#a04--transaction-engine) |
+| O07 | §§15, 19–20 | Preliminary 50-client latency measurement, common A05 release and refund affordances, downstream responsibilities defined | D10–D12 and [A04 engineering evidence](engineering-log.md#a04--transaction-engine) |

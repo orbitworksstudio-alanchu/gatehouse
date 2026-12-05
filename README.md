@@ -1,6 +1,6 @@
 # Gatehouse
 
-Gatehouse is the backend API for a multi-tenant event ticketing system. It supports authentication, organizations, memberships, event management, public discovery and ticket-type inventory.
+Gatehouse is the backend API for a multi-tenant event ticketing system. It supports authentication, organizations, memberships, event management, public discovery, ticket inventory, orders, mock payments and ticket issuance.
 
 ## Run
 
@@ -26,7 +26,7 @@ With this project's Compose services running:
 docker compose run --rm --build tests
 ```
 
-Run the suite against a disposable Gatehouse project. It uses PostgreSQL to verify sessions, tenant isolation, error precedence, pagination and concurrent writes. The suite also checks event publication, DST conversion, inventory constraints, readiness, migrations and transaction rollback.
+Run the suite against a disposable Gatehouse project. It uses PostgreSQL to verify sessions, tenant isolation, error precedence, pagination and concurrent writes. The suite also checks event publication, DST conversion, readiness and migrations. Order tests use real TCP requests with PostgreSQL lock barriers to verify concurrency and reconcile persisted inventory.
 
 ## Identity API
 
@@ -74,16 +74,38 @@ Supply an IANA time zone and local timestamps without offsets. The API rejects n
 
 A ticket type accepts integer cents from 0 to 100,000,000, quantity from 1 to 1,000,000 and a per-order maximum from 1 to 1,000 (default 10). The sales window opens at `sales_start` when supplied, and closes at the earlier of `sales_end` and event start. Omit either bound or use JSON null to clear it. `remaining` subtracts both held and sold inventory from quantity. A quantity reduction below held plus sold returns `409 quantity_below_sold`.
 
+
+## Orders and tickets
+
+| Method and path | Access | Input | Success |
+| --- | --- | --- | --- |
+| `POST /api/events/{eventId}/orders` | Signed in, published event | `Idempotency-Key` header and `{"items":[{"ticket_type_id":"…","quantity":1}]}` | 201 `{order, tickets}` |
+| `POST /api/orders/{orderId}/pay` | Buyer | `card_number` string | 200 `{order, tickets}` |
+| `POST /api/orders/{orderId}/cancel` | Buyer | Empty body | 200 `{order}` |
+| `GET /api/orders/{orderId}` | Buyer or event organization member | — | 200 `{order, tickets}` |
+| `GET /api/me/orders` | Buyer’s orders | `limit`, `cursor` | 200 `{items, next_cursor}` |
+| `GET /api/me/tickets` | Matching holder email | `limit`, `cursor` | 200 `{items, next_cursor}` |
+| `GET /api/orgs/{orgId}/orders` | Owner or staff | `limit`, `cursor` | 200 `{items, next_cursor}` |
+
+Order creation combines duplicate lines before checking each per-order limit. It checks all requested lines against the published event, sales window and remaining inventory. Each order item records its quantity and original unit price in cents. A pending order includes an `expires_at` timestamp and an empty `tickets` array. The default hold lasts 600 seconds. Free orders are paid immediately.
+
+For mock payments, send `4242424242424242` for success or `4000000000000002` for a decline. Payment captures the hold and issues one ticket per unit. A decline leaves the hold in place. Cancelling or expiring a pending order releases its hold. The API processes overdue holds automatically at startup and during operation.
+
+Order objects identify the buyer and event by ID in `user` and `event`. Items carry `ticket_type_id`, `quantity` and `unit_price_cents`. Tickets identify their order and type by ID in `order` and `ticket_type`, and include holder identity, a random code, status and the original unit price. Timestamps use UTC. Lists return order or ticket objects and use the shared oldest-first cursor contract.
+
+Send 1–255 printable ASCII characters as the creation key. A matching key and normalized body replay the original 201, including its original order status and ticket array, while the event remains published. The same buyer and key cannot place another order by changing the event or quantities. A rejected acquisition leaves the key available for a retry. The server keeps keys and payment input out of public order objects.
+
 ## Architecture
 
 | Path | Responsibility |
 | --- | --- |
 | `gatehouse/main.py` | API assembly, lifespan and database-backed readiness |
 | `gatehouse/api/` | Public error envelope, request parsing, keyset pagination and serialization |
-| `gatehouse/db/` | Connection pool, transactions, SQL migration runner and outbox |
+| `gatehouse/db/` | Connection pool, transactions, migrations, idempotency, ledger and outbox |
 | `gatehouse/events/` | Event lifecycle, discovery, timezone conversion and ticket inventory |
+| `gatehouse/orders/` | Acquisition, payment, ticket issuance, cancellation and expiry |
 | `gatehouse/identity/` | Authentication, membership, tenant visibility and permission rules |
 | `docker/` | Automatic random credentials and application database role |
 | `tests/` | Contract and PostgreSQL integration tests |
 
-Gatehouse is a modular monolith. The [engineering decisions](DECISIONS.md) describe shared authorization and PostgreSQL transaction conventions. The [requirements matrix](docs/REQUIREMENTS.md) connects A01 through A03 to implementation and checks. The [engineering log](docs/engineering-log.md) records observed acceptance results.
+Gatehouse is a modular monolith. The [engineering decisions](DECISIONS.md) describe shared authorization and PostgreSQL transaction conventions. The [requirements matrix](docs/REQUIREMENTS.md) connects A01 through A04 to implementation and checks. The [engineering log](docs/engineering-log.md) records observed acceptance results.

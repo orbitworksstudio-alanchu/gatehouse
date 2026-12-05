@@ -1,0 +1,37 @@
+"""Inventory transitions under the common event and row locks."""
+
+from psycopg import AsyncConnection
+
+from gatehouse.events.store import adjust_inventory
+from gatehouse.orders.store import transition_order
+
+
+async def change_inventory(
+    connection: AsyncConnection, event_id: str, ticket_type_id: str, *, held_delta: int, sold_delta: int,
+) -> None:
+    if not await adjust_inventory(
+        connection, event_id, ticket_type_id, held_delta=held_delta, sold_delta=sold_delta,
+    ):
+        raise RuntimeError("Inventory transition violated the guarded counters.")
+
+
+async def release_inventory(
+    connection: AsyncConnection, event: dict, released: dict[str, tuple[int, int]],
+) -> None:
+    """Release positive (held, sold) counts using the caller's locked event and ticket types."""
+    for ticket_type_id, (held, sold) in sorted(released.items()):
+        await change_inventory(connection, event["id"], ticket_type_id, held_delta=-held, sold_delta=-sold)
+    # A05 will allocate FIFO waitlist promotions here, before these changes commit.
+
+
+async def end_pending_order(
+    connection: AsyncConnection, event: dict, order: dict, items: list[dict], *, status: str,
+) -> dict:
+    """Cancel or expire a pending order after locking its types and then the order."""
+    if order["status"] != "pending" or status not in ("cancelled", "expired"):
+        raise RuntimeError("Expected a pending order and a hold-release transition.")
+    updated = await transition_order(connection, order, status)
+    await release_inventory(connection, event, {
+        item["ticket_type_id"]: (item["quantity"], 0) for item in items
+    })
+    return updated

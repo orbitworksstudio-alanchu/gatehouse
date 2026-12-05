@@ -1,0 +1,135 @@
+"""Order and ticket persistence. Business writes share the event transaction."""
+
+from collections.abc import Iterable
+from datetime import datetime
+from itertools import islice, repeat
+
+from psycopg import AsyncConnection, sql
+from psycopg.rows import dict_row
+
+from gatehouse.api.pagination import Position
+from gatehouse.db.transactions import require_transaction
+from gatehouse.identity.permissions import not_found
+from gatehouse.ids import ID_PATTERN, new_id
+
+
+async def require_order(connection: AsyncConnection, order_id: str, *, for_update: bool = False) -> dict:
+    if not ID_PATTERN.fullmatch(order_id):
+        raise not_found()
+    query = sql.SQL("SELECT * FROM orders WHERE id = %s")
+    if for_update:
+        require_transaction(connection)
+        query += sql.SQL(" FOR UPDATE")
+    async with connection.cursor(row_factory=dict_row) as cursor:
+        await cursor.execute(query, (order_id,))
+        order = await cursor.fetchone()
+    if order is None:
+        raise not_found()
+    return order
+
+
+async def order_items(connection: AsyncConnection, orders: list[str]) -> dict[str, list[dict]]:
+    items: dict[str, list[dict]] = {order_id: [] for order_id in orders}
+    if items:
+        async with connection.cursor(row_factory=dict_row) as cursor:
+            await cursor.execute("""
+                SELECT order_id, ticket_type_id, quantity, unit_price_cents FROM order_items
+                WHERE order_id = ANY(%s) ORDER BY order_id, ticket_type_id
+            """, (orders,))
+            for row in await cursor.fetchall():
+                items[row["order_id"]].append(row)
+    return items
+
+
+async def insert_order(
+    connection: AsyncConnection, *, buyer_id: str, event: dict, items: list[dict],
+    total_cents: int, expires_at: datetime | None, idempotency_key: str | None = None,
+) -> dict:
+    require_transaction(connection)
+    async with connection.cursor(row_factory=dict_row) as cursor:
+        await cursor.execute("""
+            INSERT INTO orders (id, user_id, organization_id, event_id, total_cents, status, expires_at,
+                                idempotency_key)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s) RETURNING *
+        """, (
+            new_id(), buyer_id, event["organization_id"], event["id"], total_cents,
+            "pending" if expires_at is not None else "paid", expires_at, idempotency_key,
+        ))
+        order = await cursor.fetchone()
+    await connection.execute("""
+        INSERT INTO order_items (order_id, event_id, ticket_type_id, quantity, unit_price_cents)
+        SELECT %s, %s, item.* FROM unnest(%s::text[], %s::integer[], %s::bigint[]) AS item
+    """, (
+        order["id"], event["id"],
+        [item["ticket_type_id"] for item in items],
+        [item["quantity"] for item in items],
+        [item["unit_price_cents"] for item in items],
+    ))
+    return order
+
+
+async def transition_order(connection: AsyncConnection, order: dict, status: str) -> dict:
+    """Transition one locked order, verifying its expected persisted status."""
+    require_transaction(connection)
+    async with connection.cursor(row_factory=dict_row) as cursor:
+        await cursor.execute("""
+            UPDATE orders SET status = %s WHERE id = %s AND status = %s RETURNING *
+        """, (status, order["id"], order["status"]))
+        updated = await cursor.fetchone()
+    if updated is None:
+        raise RuntimeError("Order state changed outside its transaction protocol.")
+    return updated
+
+
+async def issue_tickets(
+    connection: AsyncConnection, *, event_id: str, order_id: str | None, items: Iterable[dict],
+    holder_email: str, holder_name: str,
+) -> list[dict]:
+    """Issue tickets after the caller accounts for sold inventory. Accepts complimentary lines."""
+    require_transaction(connection)
+    units = (item for item in items for _ in repeat(None, item["quantity"]))
+    tickets = []
+    async with connection.cursor(row_factory=dict_row) as cursor:
+        while batch := list(islice(units, 2048)):
+            await cursor.execute("""
+                INSERT INTO tickets (event_id, order_id, holder_email, holder_name,
+                                     id, code, ticket_type_id, unit_price_cents)
+                SELECT %s, %s, %s, %s, unit.*
+                FROM unnest(%s::text[], %s::text[], %s::text[], %s::bigint[]) AS unit
+                RETURNING *
+            """, (
+                event_id, order_id, holder_email.lower(), holder_name,
+                [new_id() for _ in batch], [new_id() for _ in batch],
+                [item["ticket_type_id"] for item in batch],
+                [item["unit_price_cents"] for item in batch],
+            ))
+            tickets.extend(await cursor.fetchall())
+    return sorted(tickets, key=lambda row: (row["created_at"], row["id"]))
+
+
+async def tickets_for_order(connection: AsyncConnection, order_id: str) -> list[dict]:
+    async with connection.cursor(row_factory=dict_row) as cursor:
+        await cursor.execute("""
+            SELECT * FROM tickets WHERE order_id = %s ORDER BY created_at, id
+        """, (order_id,))
+        return await cursor.fetchall()
+
+
+async def page_rows(
+    connection: AsyncConnection, limit: int, after: Position | None, *,
+    buyer_id: str | None = None, organization_id: str | None = None, holder_email: str | None = None,
+) -> list[dict]:
+    if holder_email is not None:
+        statement, scope = sql.SQL("SELECT * FROM tickets WHERE holder_email = %s"), holder_email
+    elif organization_id is not None:
+        statement, scope = sql.SQL("SELECT * FROM orders WHERE organization_id = %s"), organization_id
+    else:
+        statement, scope = sql.SQL("SELECT * FROM orders WHERE user_id = %s"), buyer_id
+    args = [scope]
+    if after is not None:
+        statement += sql.SQL(" AND (created_at, id) > (%s, %s)")
+        args.extend((after.created_at, after.resource_id))
+    statement += sql.SQL(" ORDER BY created_at, id LIMIT %s")
+    async with connection.cursor(row_factory=dict_row) as cursor:
+        await cursor.execute(statement, [*args, limit + 1])
+        return await cursor.fetchall()

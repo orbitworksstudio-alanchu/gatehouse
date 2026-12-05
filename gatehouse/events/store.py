@@ -1,5 +1,6 @@
 """Event and ticket persistence shared by discovery and future acquisition flows."""
 
+from collections.abc import Set
 from datetime import datetime
 
 from psycopg import AsyncConnection, sql
@@ -182,3 +183,19 @@ async def adjust_inventory(
         RETURNING id
     """, {"event": event_id, "type": ticket_type_id, "held": held_delta, "sold": sold_delta})
     return await result.fetchone() is not None
+
+
+async def ticket_types_by_id(
+    connection: AsyncConnection, event_id: str, ticket_type_ids: Set[str], *, for_update: bool = False,
+) -> dict[str, dict]:
+    """Load a union of event-scoped ticket types in the shared lock order."""
+    if for_update:
+        require_transaction(connection)
+    if not ticket_type_ids:
+        return {}
+    query = sql.SQL("SELECT * FROM ticket_types WHERE event_id = %s AND id = ANY(%s) ORDER BY id")
+    if for_update:
+        query += sql.SQL(" FOR UPDATE")
+    async with connection.cursor(row_factory=dict_row) as cursor:
+        await cursor.execute(query, (event_id, sorted(ticket_type_ids)))
+        return {row["id"]: row for row in await cursor.fetchall()}
