@@ -229,7 +229,10 @@ INVARIANTS = {
            OR (o.status IN ('pending', 'cancelled', 'expired') AND l.id IS NOT NULL)""",
     "refund_ledger_mismatch": """
         SELECT count(*) FROM refunds r LEFT JOIN ledger_entries l ON l.refund_id = r.id
-        LEFT JOIN (SELECT refund_id, sum(unit_price_cents) AS s FROM refund_tickets GROUP BY 1) rt ON rt.refund_id = r.id
+        LEFT JOIN (
+            SELECT rt.refund_id, sum(t.refunded_cents) AS s
+            FROM refund_tickets rt JOIN tickets t ON t.id = rt.ticket_id GROUP BY 1
+        ) rt ON rt.refund_id = r.id
         WHERE coalesce(rt.s, 0) <> r.amount_cents
            OR (r.amount_cents > 0 AND l.amount_cents IS DISTINCT FROM r.amount_cents)""",
     "over_refunded_orders": """
@@ -248,6 +251,26 @@ INVARIANTS = {
                 WHERE e.status = 'cancelled' AND t.status <> 'void')
              + (SELECT count(*) FROM orders o JOIN events e ON e.id = o.event_id
                 WHERE e.status = 'cancelled' AND o.status IN ('pending', 'paid', 'partially_refunded'))""",
+    "order_pricing_mismatch": """
+        WITH priced AS (
+            SELECT order_id, sum(quantity * unit_price_cents) AS subtotal,
+                   sum(quantity * (unit_price_cents - price_paid_cents)) AS discount,
+                   sum(quantity * fee_cents) AS fees, sum(quantity * tax_cents) AS tax
+            FROM order_items GROUP BY order_id
+        )
+        SELECT count(*) FROM orders o LEFT JOIN priced p ON p.order_id = o.id
+        WHERE (o.subtotal_cents, o.discount_cents, o.fees_cents, o.tax_cents)
+          IS DISTINCT FROM (p.subtotal, p.discount, p.fees, p.tax)""",
+    "seat_counter_mismatch": """
+        WITH status_counts AS (
+            SELECT ticket_type_id, count(*) AS quantity,
+                   count(*) FILTER (WHERE status = 'held') AS held,
+                   count(*) FILTER (WHERE status = 'sold') AS sold
+            FROM seats GROUP BY ticket_type_id
+        )
+        SELECT count(*) FROM ticket_types t LEFT JOIN status_counts s ON t.id = s.ticket_type_id
+        WHERE (t.seated AND (t.quantity, t.held, t.sold) IS DISTINCT FROM (s.quantity, s.held, s.sold))
+           OR (NOT t.seated AND s.ticket_type_id IS NOT NULL)""",
     "duplicate_ticket_codes": "SELECT count(*) - count(DISTINCT code) FROM tickets",
 }
 
@@ -266,17 +289,27 @@ async def verify(pool, client, fx):
             counts[f"{table}_by_{column}"] = dict(rows)
         comp = await (await connection.execute("SELECT count(*) FROM tickets WHERE order_id IS NULL")).fetchone()
         counts["complimentary_tickets"] = comp[0]
-        gross, refunded = await (await connection.execute("""
-            SELECT coalesce(sum(amount_cents) FILTER (WHERE type = 'payment'), 0),
-                   coalesce(sum(amount_cents) FILTER (WHERE type = 'refund'), 0)
-            FROM ledger_entries WHERE organization_id = %s""", (fx["org"],))).fetchone()
+        (gross,) = await (await connection.execute("""
+            SELECT coalesce(sum(total_cents), 0) FROM orders
+            WHERE organization_id = %s AND status IN ('paid', 'partially_refunded', 'refunded')
+        """, (fx["org"],))).fetchone()
+        refunded, fees, tax = await (await connection.execute("""
+            SELECT coalesce(sum(t.refunded_cents) FILTER (WHERE t.status = 'void'), 0),
+                   coalesce(sum(t.fee_cents) FILTER (
+                       WHERE t.refunded_cents <= t.price_paid_cents + t.tax_cents), 0),
+                   coalesce(sum(t.tax_cents) FILTER (WHERE t.status <> 'void'), 0)
+            FROM tickets t JOIN orders o ON o.id = t.order_id WHERE o.organization_id = %s
+        """, (fx["org"],))).fetchone()
         analyzed = await (await connection.execute("""
             SELECT relname, last_autoanalyze IS NOT NULL OR last_analyze IS NOT NULL FROM pg_stat_user_tables
             WHERE relname IN ('orders', 'tickets', 'ledger_entries', 'events') ORDER BY 1""")).fetchall()
     summary = ok(await client.get(f"/api/orgs/{fx['org']}/ledger", headers=h(fx["owner"])), 200)["summary"]
     out["ledger_summary_api"] = summary
     gross, refunded = int(gross), int(refunded)
-    out["ledger_summary_sql"] = {"gross_cents": gross, "refunded_cents": refunded, "net_cents": gross - refunded}
+    out["ledger_summary_sql"] = {
+        "gross_cents": gross, "refunded_cents": refunded, "net_cents": gross - refunded,
+        "fees_cents": int(fees), "tax_cents": int(tax),
+    }
     out["ledger_summary_matches"] = summary == out["ledger_summary_sql"]
     out["tables_analyzed"] = dict(analyzed)
     return counts, out

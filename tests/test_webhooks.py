@@ -584,7 +584,8 @@ async def test_all_event_types_payloads_signatures_and_secrecy(shop, receiver):
     kinds = {}
     for body in by_id.values():
         kinds.setdefault(body["type"], []).append(body["data"])
-    order_keys = {"id", "user", "event", "items", "total_cents", "status", "expires_at", "created_at"}
+    order_keys = {"id", "user", "event", "items", "total_cents", "status", "expires_at", "created_at",
+                  "subtotal_cents", "discount_cents", "fees_cents", "tax_cents"}
     for data in kinds["order.paid"]:
         assert set(data["order"]) == order_keys and data["order"]["status"] == "paid"
         assert data["order_id"] == data["order"]["id"] and data["event_id"] == event["id"]

@@ -10,6 +10,7 @@ from psycopg import AsyncConnection
 from psycopg_pool import AsyncConnectionPool
 
 from gatehouse.db.transactions import require_transaction, transaction
+from gatehouse.events.seats import release_held_seats
 from gatehouse.events.store import lock_event_for_write, ticket_types_by_id
 from gatehouse.orders.inventory import release_inventory, release_promos
 from gatehouse.orders.store import order_items
@@ -60,6 +61,9 @@ async def expire_event_orders(
         if transitioned.rowcount != len(order_ids):
             raise RuntimeError("An expiry candidate changed outside its transaction protocol.")
         await release_promos(connection, order_ids)
+        await release_held_seats(
+            connection, order_ids, sum(len(line["seat_labels"]) for lines in items.values() for line in lines),
+        )
         await release_inventory(
             connection, event, {ticket_id: (quantity, 0) for ticket_id, quantity in released.items()},
         )

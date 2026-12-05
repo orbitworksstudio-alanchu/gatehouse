@@ -6,6 +6,7 @@ from psycopg import AsyncConnection
 
 from gatehouse.api.errors import APIError
 from gatehouse.db.idempotency import KeyScope, Replay, request_digest
+from gatehouse.events.seats import select_seats, settle_seats
 from gatehouse.events.store import lock_event_for_write, ticket_types_by_id, sales_open
 from gatehouse.identity.auth import Principal
 from gatehouse.identity.permissions import require_published_event
@@ -27,10 +28,10 @@ async def issue_paid_order(connection: AsyncConnection, order: dict, items: list
 
 async def create_order(
     connection: AsyncConnection, buyer: Principal, event: dict, key: str,
-    quantities: dict[str, int], hold_seconds: int, promo_code: str | None,
+    requested: dict[str, int | list[str]], hold_seconds: int, promo_code: str | None,
 ) -> Replay | APIError:
     scope = KeyScope(buyer.user_id, ORDER_OPERATION, key)
-    identity = [event["id"], quantities]
+    identity = [event["id"], requested]
     if promo_code is not None:
         identity.append(promo_code)
     digest = request_digest(identity)
@@ -40,9 +41,13 @@ async def create_order(
     if saved is not None and saved.digest == digest:
         return saved
 
-    ticket_types = await expire_event_orders(connection, event, requested_types=set(quantities))
-    if len(ticket_types) != len(quantities):
+    ticket_types = await expire_event_orders(connection, event, requested_types=set(requested))
+    if len(ticket_types) != len(requested):
         return APIError("validation_error", "A ticket type does not belong to this event.")
+    seats = {key: value for key, value in requested.items() if isinstance(value, list)}
+    if any(ticket["seated"] != (key in seats) for key, ticket in ticket_types.items()):
+        return APIError("validation_error", "Seated types require seats and unseated types require quantity.")
+    quantities = {key: len(value) if isinstance(value, list) else value for key, value in requested.items()}
     if any(quantity > ticket_types[ticket_id]["max_per_order"] for ticket_id, quantity in quantities.items()):
         return APIError("max_per_order_exceeded", "A ticket type exceeds its per-order limit.")
     if saved is not None:
@@ -52,10 +57,14 @@ async def create_order(
         return APIError("sales_closed", "Sales are closed for a requested ticket type.")
     if any(
         quantity > ticket_types[ticket_id]["quantity"] - ticket_types[ticket_id]["held"] - ticket_types[ticket_id]["sold"]
-        for ticket_id, quantity in quantities.items()
+        for ticket_id, quantity in quantities.items() if ticket_id not in seats
     ):
         return APIError("sold_out", "A requested ticket type has insufficient inventory.")
 
+    try:
+        assigned = await select_seats(connection, seats)
+    except APIError as error:
+        return error
     promo = None
     if promo_code is not None:
         try:
@@ -63,11 +72,11 @@ async def create_order(
         except APIError as error:
             return error
 
-    items = [
-        price_line(event, ticket, quantity, discount=ticket_discount(promo, ticket))
-        for ticket_id, quantity in quantities.items()
-        for ticket in (ticket_types[ticket_id],)
-    ]
+    items = []
+    for ticket_id, quantity in quantities.items():
+        ticket = ticket_types[ticket_id]
+        items.append(price_line(event, ticket, quantity, discount=ticket_discount(promo, ticket),
+                                seats=assigned.get(ticket_id)))
     amounts = order_amounts(items)
     total = amounts["total_cents"]
     expires_at = now + timedelta(seconds=hold_seconds) if total else None
@@ -113,5 +122,6 @@ async def act_on_order(
         await change_inventory(
             connection, event["id"], item["ticket_type_id"], held_delta=-item["quantity"], sold_delta=item["quantity"],
         )
+    await settle_seats(connection, order["id"], items)
     updated = await store.transition_order(connection, order, "paid")
     return await issue_paid_order(connection, updated, items, buyer)

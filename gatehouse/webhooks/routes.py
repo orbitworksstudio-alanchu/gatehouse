@@ -26,7 +26,7 @@ from gatehouse.webhooks.secrets import new_secret
 
 router = APIRouter(prefix="/api/orgs/{orgId}/webhooks")
 
-EVENT_TYPES = ("order.paid", "order.refunded", "ticket.checked_in", "waitlist.promoted", "event.cancelled")
+EVENT_TYPES = ("order.paid", "order.refunded", "ticket.checked_in", "waitlist.promoted", "event.cancelled", "ticket.transferred")
 BODY_LIMIT = 16 * 1024
 
 

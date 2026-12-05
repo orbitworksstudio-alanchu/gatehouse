@@ -394,7 +394,8 @@ async def test_buyer_actions_and_tenant_pagination(shop):
                                        params={"cursor": cursor})
             assert_error(crossed, 400, "validation_error")
         second_page = await client.get(endpoint, headers=headers(actor), params={"limit": "1000", "cursor": cursor})
-        assert second_page.json() == {"items": [second], "next_cursor": None}
+        expected = {**second, "tickets": []} if endpoint == "/api/me/orders" else second
+        assert second_page.json() == {"items": [expected], "next_cursor": None}
         cross_endpoint = "/api/me/tickets" if endpoint == "/api/me/orders" else "/api/me/orders"
         assert_error(await client.get(cross_endpoint, headers=headers(actor), params={"cursor": cursor}),
                      400, "validation_error")

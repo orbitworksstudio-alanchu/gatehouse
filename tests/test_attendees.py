@@ -271,12 +271,12 @@ async def test_csv_export_all_statuses_quoting_and_formula_escaping(shop):
     assert response.status_code == 200 and response.headers["content-type"] == "text/csv; charset=utf-8"
     assert response.headers["x-content-type-options"] == "nosniff"
     exported = list(csv.reader(StringIO(response.text, newline=""), strict=True))
-    assert exported[0] == ["ticket_id", "email", "name", "ticket_type", "status", "checked_in_at"]
+    assert exported[0] == ["ticket_id", "email", "name", "ticket_type", "seat", "status", "checked_in_at"]
     assert len(exported) == 113
     first, second, third = exported[1:4]
-    assert first == [checked["id"], checked["holder_email"], checked["holder_name"], "General", "checked_in", stamped["checked_in_at"]]
+    assert first == [checked["id"], checked["holder_email"], checked["holder_name"], "General", "", "checked_in", stamped["checked_in_at"]]
     assert second[0] == void["id"] and second[-2:] == ["void", ""] and third[-2:] == ["valid", ""]
-    assert exported[-8][1:] == ["'+tag@example.test", special_name, "'@danger, Inc.", "valid", ""]
+    assert exported[-8][1:] == ["'+tag@example.test", special_name, "'@danger, Inc.", "", "valid", ""]
     assert [row[2] for row in exported[-7:]] == ["'" + value for value in dangerous]
     assert await query(pool, """
         SELECT holder_name FROM tickets WHERE event_id = %s AND holder_email LIKE 'formula%%' ORDER BY holder_email
@@ -284,7 +284,7 @@ async def test_csv_export_all_statuses_quoting_and_formula_escaping(shop):
     assert not any("other@example.test" in row for row in exported)
     empty_path, _, _ = await fixture_event(shop, {})
     empty = await client.get(empty_path + "/attendees.csv", headers=headers(owner))
-    assert empty.status_code == 200 and empty.content == b"ticket_id,email,name,ticket_type,status,checked_in_at\r\n"
+    assert empty.status_code == 200 and empty.content == b"ticket_id,email,name,ticket_type,seat,status,checked_in_at\r\n"
     assert_error(await client.get(path + "/attendees.csv", headers=headers(buyer)), 404, "not_found")
     await reconcile(pool, event)
 
@@ -331,7 +331,7 @@ async def test_csv_export_queue_follows_authorization_and_releases_slots(shop, m
     path, _, _ = await fixture_event(shop, {})
     outsider = await register(client)
     url = path + "/attendees.csv"
-    header = "ticket_id,email,name,ticket_type,status,checked_in_at\r\n"
+    header = "ticket_id,email,name,ticket_type,seat,status,checked_in_at\r\n"
     started, both_streaming, resume, limiters = [], asyncio.Event(), asyncio.Event(), []
     original_export, original_admitted = attendee_routes.service.export_csv, attendee_routes.admitted
 
@@ -611,7 +611,7 @@ async def test_check_in_races_event_cancellation(shop, scan_first):
     assert (rows[0]["checked_in_at"] is not None) == scan_first
     assert len(await check_messages(pool, event)) == int(scan_first)
     assert (await ledger(client, org, owner)).json()["summary"] == {
-        "gross_cents": 500, "refunded_cents": 500, "net_cents": 0,
+        "gross_cents": 500, "refunded_cents": 500, "net_cents": 0, "fees_cents": 0, "tax_cents": 0
     }
     assert (await topics(pool, org))["event.cancelled"] == 1
     await reconcile(pool, event)

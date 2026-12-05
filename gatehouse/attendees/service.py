@@ -27,7 +27,7 @@ from gatehouse.waitlist.service import promote_waitlist
 CSV_BYTES = 1_048_576
 CSV_ROWS = 1_000
 IMPORT_HEADER = ("email", "name", "ticket_type")
-EXPORT_HEADER = ("ticket_id", "email", "name", "ticket_type", "status", "checked_in_at")
+EXPORT_HEADER = ("ticket_id", "email", "name", "ticket_type", "seat", "status", "checked_in_at")
 csv.field_size_limit(CSV_BYTES)
 
 
@@ -121,11 +121,11 @@ async def import_attendees(
     event_id = event["id"]
     requested_names = sorted({ticket_type for _, _, ticket_type in rows.values() if ticket_type})
     result = await connection.execute("""
-        SELECT name, id FROM ticket_types WHERE event_id = %s AND name = ANY(%s)
+        SELECT name, id, seated FROM ticket_types WHERE event_id = %s AND name = ANY(%s)
     """, (event_id, requested_names))
     types = {}
-    for name, ticket_type_id in await result.fetchall():
-        types[name] = None if name in types else ticket_type_id
+    for name, ticket_type_id, seated in await result.fetchall():
+        types[name] = None if name in types else (ticket_type_id, seated)
 
     units = []
     for number, (email, name, ticket_type) in rows.items():
@@ -133,10 +133,12 @@ async def import_attendees(
             errors[number] = "Unknown ticket type."
         elif types[ticket_type] is None:
             errors[number] = "Multiple ticket types have that name."
+        elif types[ticket_type][1]:
+            errors[number] = "Seated ticket types cannot be imported."
         else:
-            units.append((types[ticket_type], 0, email, name))
+            units.append((types[ticket_type][0], email.lower(), name, 0, 0, 0, 0, None))
     if units:
-        demand = Counter(ticket_type_id for ticket_type_id, _, _, _ in units)
+        demand = Counter(unit[0] for unit in units)
         inventory = await expire_event_orders(connection, event, requested_types=demand.keys())
         # Older versions could leave released capacity alongside a queue after event start.
         if await promote_waitlist(connection, event, demand.keys()):
@@ -165,15 +167,15 @@ async def export_csv(connection: AsyncConnection, event_id: str) -> AsyncIterato
     writer = csv.writer(buffer)
     async with connection.cursor("attendee_export") as cursor:
         await cursor.execute("""
-            SELECT t.id, t.holder_email, t.holder_name, tt.name, t.status, t.checked_in_at
+            SELECT t.id, t.holder_email, t.holder_name, tt.name, t.seat, t.status, t.checked_in_at
             FROM tickets t JOIN ticket_types tt ON (tt.id, tt.event_id) = (t.ticket_type_id, t.event_id)
             WHERE t.event_id = %s ORDER BY t.created_at, t.id
         """, (event_id,))
         writer.writerow(EXPORT_HEADER)
         while rows := await cursor.fetchmany(32):
-            for ticket_id, email, name, ticket_type, status, checked_in_at in rows:
+            for ticket_id, email, name, ticket_type, seat, status, checked_in_at in rows:
                 writer.writerow((ticket_id, spreadsheet_text(email), spreadsheet_text(name),
-                                 spreadsheet_text(ticket_type), status,
+                                 spreadsheet_text(ticket_type), spreadsheet_text(seat or ""), status,
                                  utc_iso(checked_in_at) if checked_in_at is not None else ""))
                 if buffer.tell() >= 64 * 1024:
                     yield buffer.getvalue()

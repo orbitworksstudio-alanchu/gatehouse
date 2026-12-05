@@ -64,7 +64,7 @@ async def test_lifecycle_visibility_and_tenant_boundaries(tenant):
     other_detail, other = await new_event(client, path, staff)
     public = f"/api/events/{draft['id']}"
     assert draft == {
-        **EVENT, "id": draft["id"], "org": org["id"], "status": "draft", "cover_url": None, "team_id": None,
+        **EVENT, "id": draft["id"], "org": org["id"], "status": "draft", "cover_url": None, "team_id": None, "tax_rate_bps": 0,
         "starts_at_local": "2027-11-07T01:30:00", "ends_at_local": "2027-11-07T04:00:00",
         "starts_at": "2027-11-07T05:30:00Z", "ends_at": "2027-11-07T09:00:00Z",
     }
@@ -177,7 +177,7 @@ async def test_ticket_boundaries_and_partial_update(tenant):
     ticket = await new_ticket(client, detail, owner, quantity=1)
     assert ticket == {
         **TICKET, "id": ticket["id"], "event": event["id"], "quantity": 1, "remaining": 1,
-        "max_per_order": 10, "sales_start": None, "sales_end": None,
+        "max_per_order": 10, "sales_start": None, "sales_end": None, "fee_cents": 0, "seated": False,
     }
     upper = await new_ticket(client, detail, owner, price_cents=100_000_000, quantity=1_000_000, max_per_order=1000,
                              sales_start="2027-01-02T00:00:00+00:00", sales_end="2027-12-01T00:00:00Z")
@@ -185,6 +185,7 @@ async def test_ticket_boundaries_and_partial_update(tenant):
         "id": upper["id"], "event": event["id"], "name": "General", "price_cents": 100_000_000,
         "quantity": 1_000_000, "remaining": 1_000_000, "max_per_order": 1000,
         "sales_start": "2027-01-02T00:00:00Z", "sales_end": "2027-12-01T00:00:00Z",
+        "fee_cents": 0, "seated": False,
     }
     updated = result(await client.patch(detail + "/ticket-types/" + upper["id"], headers=headers(owner),
                                         json={"max_per_order": 1, "sales_end": None}), 200, "ticket_type")

@@ -9,6 +9,7 @@ from psycopg.rows import dict_row
 from gatehouse.api.errors import APIError
 from gatehouse.db.outbox import enqueue
 from gatehouse.db.transactions import require_transaction
+from gatehouse.events.seats import available_seats
 from gatehouse.events.store import adjust_inventory, ticket_types_by_id
 from gatehouse.orders import settlement, store
 from gatehouse.orders.models import public_order
@@ -46,8 +47,10 @@ async def promote_waitlist(connection: AsyncConnection, event: dict, ticket_type
                 WHERE w.ticket_type_id = %s ORDER BY w.id LIMIT %s FOR UPDATE OF w
             """, (ticket_id, available))
             waiting = await cursor.fetchall()
-        for entry in waiting:
-            await promote_one(connection, event, ticket, entry, now)
+        if waiting:
+            labels = await available_seats(connection, ticket_id, len(waiting)) if ticket["seated"] else [None] * len(waiting)
+            for entry, label in zip(waiting, labels, strict=True):
+                await promote_one(connection, event, ticket, entry, now, label)
         if waiting:
             await connection.execute(
                 "DELETE FROM waitlist_entries WHERE id = ANY(%s)", ([entry["id"] for entry in waiting],),
@@ -56,19 +59,21 @@ async def promote_waitlist(connection: AsyncConnection, event: dict, ticket_type
     return promoted
 
 
-async def promote_one(connection: AsyncConnection, event: dict, ticket: dict, entry: dict, now) -> None:
-    items = [price_line(event, ticket, 1)]
+async def promote_one(
+    connection: AsyncConnection, event: dict, ticket: dict, entry: dict, now, seat: str | None,
+) -> None:
+    items = [price_line(event, ticket, 1, seats=[seat] if seat is not None else None)]
     amounts = order_amounts(items)
-    total = amounts["total_cents"]
+    pending = amounts["total_cents"] > 0 or seat is not None
     if not await adjust_inventory(
-        connection, event["id"], ticket["id"], held_delta=1 if total else 0, sold_delta=0 if total else 1,
+        connection, event["id"], ticket["id"], held_delta=1 if pending else 0, sold_delta=0 if pending else 1,
     ):
         raise RuntimeError("Waitlist promotion violated the guarded counters.")
     order = await store.insert_order(
         connection, buyer_id=entry["user_id"], event=event, items=items, amounts=amounts,
-        expires_at=now + timedelta(seconds=_hold["seconds"]) if total else None, source="waitlist",
+        expires_at=now + timedelta(seconds=_hold["seconds"]) if pending else None, source="waitlist",
     )
-    if not total:
+    if not pending:
         await settlement.issue_paid_order(
             connection, order, items, holder_email=entry["email"], holder_name=entry["name"],
         )

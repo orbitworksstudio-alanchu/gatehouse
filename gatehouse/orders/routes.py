@@ -47,14 +47,14 @@ async def create_order(request: Request, eventId: str) -> JSONResponse:
         event = await require_event(connection, eventId, published_only=True)
     key = require_key(request)
     payload = await parse_json(request, OrderInput)
-    quantities = payload.quantities()
+    requested = payload.canonical_items()
     # The code alphabet is ASCII. Do not fold non-ASCII lookalikes into valid codes.
     code = payload.promo_code
     if code is not None and code.isascii():
         code = code.upper()
     async with transaction(pool) as connection:
         result = await service.create_order(
-            connection, principal, event, key, quantities, request.app.state.settings.order_hold_seconds, code,
+            connection, principal, event, key, requested, request.app.state.settings.order_hold_seconds, code,
         )
     if isinstance(result, APIError):
         raise result
@@ -104,8 +104,18 @@ async def order_detail(request: Request, orderId: str) -> JSONResponse:
         await connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
         order = await visible_order(connection, principal, orderId, OrderAction.VIEW)
         items = (await store.order_items(connection, [orderId]))[orderId]
-        tickets = await store.tickets_for_order(connection, orderId)
-    return json_response({"order": public_order(order, items), "tickets": [public_ticket(ticket) for ticket in tickets]})
+        tickets = (await store.order_tickets(connection, [orderId]))[orderId]
+    return json_response({
+        "order": public_order(order, items),
+        "tickets": order_ticket_response(tickets, principal, buyer=order["user_id"] == principal.user_id),
+    })
+
+
+def order_ticket_response(tickets: list[dict], principal: Principal, *, buyer: bool) -> list[dict]:
+    return [
+        public_ticket(ticket, show_code=not buyer or ticket["holder_email"] == principal.email)
+        for ticket in tickets
+    ]
 
 
 async def order_page(
@@ -126,8 +136,16 @@ async def order_page(
             visible_teams=visible_teams,
         )
         page = make_page(rows, limit, row_position, request.app.state.cursors, scope)
-        items = await store.order_items(connection, [row["id"] for row in page["items"]])
-    page["items"] = [public_order(row, items[row["id"]]) for row in page["items"]]
+        ids = [row["id"] for row in page["items"]]
+        items = await store.order_items(connection, ids)
+        tickets = await store.order_tickets(connection, ids) if organization_id is None else None
+    page["items"] = [
+        {
+            **public_order(row, items[row["id"]]),
+            **({"tickets": order_ticket_response(tickets[row["id"]], principal, buyer=True)} if tickets is not None else {}),
+        }
+        for row in page["items"]
+    ]
     return json_response(page)
 
 

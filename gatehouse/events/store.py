@@ -143,14 +143,14 @@ async def require_ticket_type(
     return ticket
 
 
-async def create_ticket_type(connection: AsyncConnection, event: dict, values: tuple) -> dict:
+async def create_ticket_type(connection: AsyncConnection, event: dict, values: tuple, *, seated: bool) -> dict:
     require_transaction(connection)
     require_active_event(event)
     async with connection.cursor(row_factory=dict_row) as cursor:
         await cursor.execute("""
-            INSERT INTO ticket_types (id, event_id, name, price_cents, quantity, max_per_order, sales_start, sales_end, fee_cents)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING *
-        """, (new_id(), event["id"], *values))
+            INSERT INTO ticket_types (id, event_id, name, price_cents, quantity, max_per_order, sales_start, sales_end, fee_cents, seated)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING *
+        """, (new_id(), event["id"], *values, seated))
         return await cursor.fetchone()
 
 

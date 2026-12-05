@@ -95,7 +95,7 @@ async def finance_reconcile(pool, org):
         GROUP BY o.id, o.total_cents HAVING sum(r.amount_cents) > o.total_cents
     """, (org["id"],)) == []
     body = (await ledger_summary_owner(pool, org))
-    assert body == {"gross_cents": gross, "refunded_cents": refunded, "net_cents": gross - refunded}
+    assert body == {"gross_cents": gross, "refunded_cents": refunded, "net_cents": gross - refunded, "fees_cents": 0, "tax_cents": 0}
 
 
 async def ledger_summary_owner(pool, org):
@@ -138,7 +138,7 @@ async def test_partial_sequential_full_refund_with_historical_prices(shop):
     assert (await refund(client, org, order, owner, [tickets[0]], key="refund-one")).content == first.content
 
     page = (await ledger(client, org, owner)).json()
-    assert page["summary"] == {"gross_cents": 3000, "refunded_cents": 3000, "net_cents": 0}
+    assert page["summary"] == {"gross_cents": 3000, "refunded_cents": 3000, "net_cents": 0, "fees_cents": 0, "tax_cents": 0}
     assert [(i["type"], i["amount_cents"]) for i in page["items"]] == [("payment", 3000)] + [("refund", 1000)] * 3
     assert all(i["org"] == org["id"] and i["order"] == order["id"] for i in page["items"])
     assert await topics(pool, org) == {"order.paid": 1, "order.refunded": 3}
@@ -215,7 +215,7 @@ async def test_refund_and_ledger_authorization_and_tenancy(shop):
     assert_error(await ledger(client, org, buyer), 404, "not_found")
     outsider_view = (await ledger(client, other_org, outsider)).json()
     assert outsider_view == {"items": [], "next_cursor": None,
-                             "summary": {"gross_cents": 0, "refunded_cents": 0, "net_cents": 0}}
+                             "summary": {"gross_cents": 0, "refunded_cents": 0, "net_cents": 0, "fees_cents": 0, "tax_cents": 0}}
     assert await query(pool, "SELECT count(*) FROM refunds WHERE order_id = %s", (order["id"],)) == [(0,)]
 
 
@@ -237,7 +237,7 @@ async def test_ledger_pagination_isolation_free_orders_and_append_only(shop):
     other_path_event = await fixture_event((client, pool, outsider, other_org), {"price_cents": 999})
     await bought(client, other_path_event[1], buyer, other_path_event[2][0])
 
-    seen, cursor, summary = [], None, {"gross_cents": 1500, "refunded_cents": 100, "net_cents": 1400}
+    seen, cursor, summary = [], None, {"gross_cents": 1500, "refunded_cents": 100, "net_cents": 1400, "fees_cents": 0, "tax_cents": 0}
     while True:
         params = {"limit": "2"} | ({"cursor": cursor} if cursor else {})
         page = (await ledger(client, org, owner, **params)).json()
@@ -252,7 +252,7 @@ async def test_ledger_pagination_isolation_free_orders_and_append_only(shop):
     assert len(seen) == 7 and len({item["id"] for item in seen}) == 7
     assert [(i["created_at"], i["id"]) for i in seen] == sorted((i["created_at"], i["id"]) for i in seen)
     assert (await ledger(client, other_org, outsider)).json()["summary"] == {
-        "gross_cents": 999, "refunded_cents": 0, "net_cents": 999}
+        "gross_cents": 999, "refunded_cents": 0, "net_cents": 999, "fees_cents": 0, "tax_cents": 0}
     for limit in ("0", "-1", "x", "1.5"):
         assert_error(await ledger(client, org, owner, limit=limit), 400, "validation_error")
     assert_error(await ledger(client, org, owner, cursor="garbage"), 400, "validation_error")
@@ -461,7 +461,7 @@ async def test_event_cancellation_refunds_voids_and_hides(shop):
     after = await topics(pool, org)
     assert after - before == {"order.refunded": 3, "event.cancelled": 1}
     summary = (await ledger(client, org, owner)).json()["summary"]
-    assert summary == {"gross_cents": 4000, "refunded_cents": 4000, "net_cents": 0}
+    assert summary == {"gross_cents": 4000, "refunded_cents": 4000, "net_cents": 0, "fees_cents": 0, "tax_cents": 0}
 
     assert_error(await client.get(f"/api/events/{event['id']}"), 404, "not_found")
     assert event["id"] not in {e["id"] for e in (await client.get("/api/events", params={"limit": "100"})).json()["items"]}
@@ -486,7 +486,7 @@ async def test_cancel_draft_and_started_events(shop, state):
     assert response.status_code == 200 and response.json()["event"]["status"] == "cancelled"
     expected = 100 if state == "started" else 0
     assert (await ledger(client, org, owner)).json()["summary"] == {
-        "gross_cents": expected, "refunded_cents": expected, "net_cents": 0}
+        "gross_cents": expected, "refunded_cents": expected, "net_cents": 0, "fees_cents": 0, "tax_cents": 0}
     await reconcile(pool, event)
     await finance_reconcile(pool, org)
 

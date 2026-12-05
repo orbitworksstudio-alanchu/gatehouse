@@ -13,6 +13,7 @@ A user **covers** an event when the event has no team or its team is in the subt
 | --- | --- | --- | --- | --- | --- |
 | View organization, members, teams and team members | Yes | Yes | Yes | Yes | 404 |
 | See, edit and publish events, ticket types and their orders | All events | All events | Covered events | Covered events | 404 |
+| Create, list or edit event promo codes | All events | All events | Covered events | Covered events | 404 |
 | Check in, attendees, CSV import and export, cover upload | All events | All events | Covered events | Covered events | 404 |
 | Create an event with `team_id` | Any team or none | Any team or none | Covered team or none | Covered team or none | 404 |
 | Change an event's `team_id` | Yes | 403 | 403 | Only between teams they lead, never to none | 404 |
@@ -23,10 +24,12 @@ A user **covers** an event when the event has no team or its team is in the subt
 | Create root teams, rename, move or delete teams | Yes | 403 | 403 | 403 | 404 |
 | Create child teams | Anywhere | 403 | 403 | Under led subtree | 404 |
 | Add or remove team members and leads | Anywhere | 403 | 403 | Led subtree, users already in that subtree, never a first or last team | 404 |
-| View published events, buy tickets, join waitlists | Yes | Yes | Yes | Yes | Yes |
+| View published events and seat maps, buy tickets, join waitlists | Yes | Yes | Yes | Yes | Yes |
 | View, pay or cancel own orders and see own tickets | Yes | Yes | Yes | Yes | Yes |
 | View another buyer's order | Yes | Yes | Covered events (else 404) | Covered events (else 404) | 404 |
 | Pay or cancel another buyer's order | 403 | 403 | 403 if covered, else 404 | 403 if covered, else 404 | 404 |
+
+Ticket detail and transfer use current-holder email for every caller, including organization owners. Organization order and attendee views still use event scope. A buyer's order detail and personal order list show the current holder and hide the ticket code when someone else holds it.
 
 A webhook's scope is fixed at creation: an owner's receives every subscribed event, a lead's receives only events its creator leads when each event fires. Former leads keep their webhooks but cannot manage them and receive nothing new until they lead again ([D18](DECISIONS.md#d18--webhook-engine-and-team-scoped-recipients-a08)).
 
@@ -39,5 +42,5 @@ PostgreSQL has a bootstrap administrator and an application role restricted to t
 | Role | Responsibility |
 | --- | --- |
 | Founder | Controls assignment scope, competition interpretations, acceptance and publication |
-| Assigned writer (Codex for A01–A04 and A06, Claude Code for A05, A07 and A08) | Implements the authorized assignment, verifies the candidate and preserves evidence |
+| Assigned writer (Codex for A01–A04, A06 and A13, Claude Code for A05, A07 and A08) | Implements the authorized assignment, verifies the candidate and preserves evidence |
 | Independent reviewer, when assigned | Reviews a pinned candidate and its evidence within the granted scope |

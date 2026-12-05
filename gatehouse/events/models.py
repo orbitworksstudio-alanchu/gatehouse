@@ -11,6 +11,7 @@ from pydantic import Field
 from gatehouse.api.errors import APIError
 from gatehouse.api.input import StrictRequest, validate_fields
 from gatehouse.api.serialization import utc_iso
+from gatehouse.events.seats import LABEL_PATTERN
 
 WALL_TIME = r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\.[0-9]+)?)?"
 UTC_TIME = WALL_TIME + r"(?:Z|\+00:00)"
@@ -29,7 +30,8 @@ class TicketTypeInput(StrictRequest):
     name: str
     price_cents: Annotated[int, Field(ge=0, le=100_000_000)]
     fee_cents: Annotated[int, Field(ge=0, le=100_000_000)] = 0
-    quantity: Annotated[int, Field(ge=1, le=1_000_000)]
+    quantity: Annotated[int, Field(ge=1, le=1_000_000)] | None = None
+    seats: Annotated[list[Annotated[str, Field(pattern=f"^{LABEL_PATTERN}$")]], Field(min_length=1, max_length=5000)] | None = None
     max_per_order: Annotated[int, Field(ge=1, le=1_000)] = 10
     sales_start: str | None = None
     sales_end: str | None = None
@@ -106,11 +108,17 @@ def ticket_input(ticket: dict) -> dict:
     }
 
 
-def ticket_values(data: object) -> tuple:
+def ticket_values(data: object) -> tuple[tuple, list[str] | None]:
     ticket = validate_fields(data, TicketTypeInput)
+    fields = ticket.model_fields_set
+    if ("quantity" in fields) == ("seats" in fields) or (ticket.quantity is None and ticket.seats is None):
+        raise APIError("validation_error", "Provide either quantity or seats.")
+    if ticket.seats is not None and len({label.upper() for label in ticket.seats}) != len(ticket.seats):
+        raise APIError("validation_error", "Seat labels must be unique within a ticket type.")
+    quantity = len(ticket.seats) if ticket.seats is not None else ticket.quantity
     start = parse_timestamp(ticket.sales_start, UTC_TIME, "sales_start") if ticket.sales_start is not None else None
     end = parse_timestamp(ticket.sales_end, UTC_TIME, "sales_end") if ticket.sales_end is not None else None
-    return ticket.name, ticket.price_cents, ticket.quantity, ticket.max_per_order, start, end, ticket.fee_cents
+    return (ticket.name, ticket.price_cents, quantity, ticket.max_per_order, start, end, ticket.fee_cents), ticket.seats
 
 
 def public_event(event: dict) -> dict:
@@ -124,5 +132,6 @@ def public_event(event: dict) -> dict:
 def public_ticket_type(ticket: dict) -> dict:
     return {
         **ticket_input(ticket), "id": ticket["id"], "event": ticket["event_id"],
+        "seated": ticket["seated"],
         "remaining": ticket["quantity"] - ticket["held"] - ticket["sold"],
     }

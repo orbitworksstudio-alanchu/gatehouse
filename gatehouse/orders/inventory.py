@@ -2,6 +2,7 @@
 
 from psycopg import AsyncConnection
 
+from gatehouse.events.seats import release_held_seats
 from gatehouse.events.store import adjust_inventory
 from gatehouse.orders.store import transition_order
 from gatehouse.waitlist.service import promote_waitlist
@@ -40,6 +41,7 @@ async def end_pending_order(
         raise RuntimeError("Expected a pending order and a hold-release transition.")
     updated = await transition_order(connection, order, status)
     await release_promos(connection, [order["id"]])
+    await release_held_seats(connection, [order["id"]], sum(len(item["seat_labels"]) for item in items))
     await release_inventory(connection, event, {
         item["ticket_type_id"]: (item["quantity"], 0) for item in items
     })

@@ -213,3 +213,21 @@ A07 defined this interface; [D18](#d18--webhook-engine-and-team-scoped-recipient
 - **Connection pool.** `max_waiting` was raised from 64 to 128. The pool size of 12 and the 2 s timeout are unchanged. A queued request holds no PostgreSQL resource. With 12 connections busy, 100 clients put at most 88 requests in the queue, so 128 covers that case with some headroom. The value was not raised further, because a much longer queue would only turn quick rejections into slow ones under real overload.
 
 **Not changed.** Pool size, PostgreSQL limits, statement timeouts, the login rate-limit contract and the number of hashing threads.
+
+## D21 — Addendum B pricing and refund history
+
+An order line stores the original price, discounted price, service fee and rounded tax per unit. Orders snapshot the sums at creation, so payment and refunds read the stored values. Tax uses integer half-up rounding per ticket. Migration 0009 backfills price and refund amounts from the existing ticket, order and refund linkage. Stored idempotency digests and response bodies carry forward, including the pre-B response shape for exact replays.
+
+Event cancellation refunds the full discounted price, fee and tax of each remaining paid ticket. An ordinary refund voids its ticket and retains the fee. A later event cancellation leaves that void ticket and its refund intact, even when other tickets of the same order qualify for cancellation refunds. This follows the original cancellation scope and the one-refund-per-ticket invariant. The ledger uses payment and refund entries for gross and refunded amounts, then calculates remaining fees and tax from settled orders and their void tickets. Both ledger reads use one authorized snapshot.
+
+## D22 — Promo and seat allocation
+
+Promo codes normalize ASCII case and participate in the canonical request when supplied. Requests without a promo or seats keep the historical digest shape. A promo reserves a unique order and user pair under the event lock. Unpaid transitions delete that reservation, and settled orders retain it. When a caller already used a code that also reached its limit, the repeat-user error takes precedence.
+
+Seats keep their original labels and use uppercase comparison keys. The existing event and ticket-type locks protect seat assignments, aggregate inventory and payment transitions together. Seats are assigned in creation order for FIFO promotions. A promoted seated order starts pending even at a zero total, as prescribed by the seat-specific rule. The buyer can complete the existing mock payment step with the successful test card, and a zero-total settlement produces no payment entry. Unseated waitlist promotions with zero totals settle at creation.
+
+## D23 — Transfer identity and code visibility
+
+Transfer validates the holder again after taking the event lock, which serializes it with check-in and refunds. It rotates the code and records one outbox event while preserving the ticket ID, order, seat and prices. A known recipient's name comes from their account. An unregistered recipient displays their email as their name until another transfer updates the snapshot.
+
+The transfer response omits the new code because its caller has relinquished the ticket. The current holder retrieves the code from their ticket view, and authorized organization users can see it through event-scoped views. Exact historical replays retain their stored bodies, so any previously issued code in such a replay remains stale after rotation.

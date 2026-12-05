@@ -489,7 +489,7 @@ async def test_orders_buyers_refunds_and_scoped_ledger(world):
     summary = (await ledger(client, org, music_lead)).json()["summary"]
     gross = sum(e["amount_cents"] for e in led if e["type"] == "payment")
     refunded = sum(e["amount_cents"] for e in led if e["type"] == "refund")
-    assert summary == {"gross_cents": gross, "refunded_cents": refunded, "net_cents": gross - refunded}
+    assert summary == {"gross_cents": gross, "refunded_cents": refunded, "net_cents": gross - refunded, "fees_cents": 0, "tax_cents": 0}
     assert (gross, refunded) == (4000, 2000)
     for name in ("music", "flat", "sports", "toronto"):
         assert_error(await ledger(client, org, world.users[name]), 403, "forbidden")

@@ -13,6 +13,7 @@ from gatehouse.db.ledger import append_entry
 from gatehouse.db.outbox import enqueue
 from gatehouse.db.transactions import require_transaction
 from gatehouse.events.models import public_event
+from gatehouse.events.seats import release_held_seats, release_sold_seats
 from gatehouse.events.store import lock_event_for_write, ticket_types_by_id
 from gatehouse.ids import new_id
 from gatehouse.orders import store
@@ -112,6 +113,7 @@ async def refund_tickets(
     (remaining,) = await result.fetchone()
     updated = await store.transition_order(connection, order, "partially_refunded" if remaining else "refunded")
     refund = await record_refund(connection, updated, tickets, reason="refund")
+    await release_sold_seats(connection, tickets)
     released = Counter(ticket["ticket_type_id"] for ticket in tickets)
     await release_inventory(connection, event, {ticket_id: (0, sold) for ticket_id, sold in released.items()})
     replay = Replay(digest, 201, {"refund": refund, "order": public_order(updated, items)})
@@ -148,7 +150,11 @@ async def cancel_event(connection: AsyncConnection, event: dict) -> dict:
         await connection.execute("""
             UPDATE orders SET status = 'cancelled' WHERE id = ANY(%s) AND status = 'pending'
         """, (pending,))
-        for lines in (await store.order_items(connection, pending)).values():
+        pending_items = await store.order_items(connection, pending)
+        await release_held_seats(
+            connection, pending, sum(len(line["seat_labels"]) for lines in pending_items.values() for line in lines),
+        )
+        for lines in pending_items.values():
             for line in lines:
                 released[(line["ticket_type_id"], "held")] += line["quantity"]
     if tickets:
@@ -158,6 +164,7 @@ async def cancel_event(connection: AsyncConnection, event: dict) -> dict:
         """, ([ticket["id"] for ticket in tickets],))
         if voided.rowcount != len(tickets):
             raise RuntimeError("Ticket state changed outside its transaction protocol.")
+    await release_sold_seats(connection, tickets)
     by_order = defaultdict(list)
     for ticket in tickets:
         released[(ticket["ticket_type_id"], "sold")] += 1

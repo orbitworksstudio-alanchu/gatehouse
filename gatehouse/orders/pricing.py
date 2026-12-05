@@ -4,14 +4,14 @@ ORDER_AMOUNTS = ("subtotal_cents", "discount_cents", "fees_cents", "tax_cents", 
 TICKET_AMOUNTS = ("unit_price_cents", "price_paid_cents", "fee_cents", "tax_cents")
 
 
-def price_line(event: dict, ticket_type: dict, quantity: int, *, discount: int = 0) -> dict:
+def price_line(event: dict, ticket_type: dict, quantity: int, *, discount: int = 0, seats: list[str] | None = None) -> dict:
     price = ticket_type["price_cents"]
     paid = price - discount
     fee = ticket_type["fee_cents"]
     tax = ((paid + fee) * event["tax_rate_bps"] + 5000) // 10_000
     return {
         "ticket_type_id": ticket_type["id"], "quantity": quantity, "unit_price_cents": price,
-        "price_paid_cents": paid, "fee_cents": fee, "tax_cents": tax,
+        "price_paid_cents": paid, "fee_cents": fee, "tax_cents": tax, "seat_labels": seats or [],
     }
 
 

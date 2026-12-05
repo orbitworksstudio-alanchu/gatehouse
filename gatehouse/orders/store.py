@@ -6,9 +6,11 @@ from itertools import islice, repeat
 
 from psycopg import AsyncConnection, sql
 from psycopg.rows import dict_row
+from psycopg.types.json import Json
 
 from gatehouse.api.pagination import Position
 from gatehouse.db.transactions import require_transaction
+from gatehouse.events.seats import assign_seats
 from gatehouse.identity.permissions import not_found
 from gatehouse.ids import ID_PATTERN, new_id
 from gatehouse.orders.pricing import ORDER_AMOUNTS, TICKET_AMOUNTS
@@ -60,15 +62,12 @@ async def insert_order(
         order = await cursor.fetchone()
     await connection.execute("""
         INSERT INTO order_items (order_id, event_id, ticket_type_id, quantity, unit_price_cents,
-                                 price_paid_cents, fee_cents, tax_cents)
-        SELECT %s, %s, item.*
-        FROM unnest(%s::text[], %s::integer[], %s::bigint[], %s::bigint[], %s::bigint[], %s::bigint[]) AS item
-    """, (
-        order["id"], event["id"],
-        [item["ticket_type_id"] for item in items],
-        [item["quantity"] for item in items],
-        *([item[key] for item in items] for key in TICKET_AMOUNTS),
-    ))
+                                 price_paid_cents, fee_cents, tax_cents, seat_labels)
+        SELECT %s, %s, item.* FROM json_to_recordset(%s::json) AS item(
+            ticket_type_id text, quantity integer, unit_price_cents bigint, price_paid_cents bigint,
+            fee_cents bigint, tax_cents bigint, seat_labels text[])
+    """, (order["id"], event["id"], Json(items)))
+    await assign_seats(connection, order, items)
     return order
 
 
@@ -91,44 +90,54 @@ async def issue_tickets(
 ) -> list[dict]:
     """Issue tickets after the caller accounts for sold inventory. Accepts complimentary lines."""
     require_transaction(connection)
-    units = (item for item in items for _ in repeat(None, item["quantity"]))
+    email = holder_email.lower()
+    if order_id is None:
+        units = (
+            (item["ticket_type_id"], email, holder_name, 0, 0, 0, 0, None)
+            for item in items for _ in repeat(None, item["quantity"])
+        )
+    else:
+        units = (
+            (item["ticket_type_id"], email, holder_name, *(item[key] for key in TICKET_AMOUNTS), seat)
+            for item in items for seat in (item["seat_labels"] or repeat(None, item["quantity"]))
+        )
     tickets = []
     while batch := list(islice(units, 2048)):
-        tickets.extend(await insert_ticket_batch(connection, event_id, order_id, [
-            (item["ticket_type_id"], item["unit_price_cents"], holder_email, holder_name) for item in batch
-        ], pricing=[tuple(item[key] for key in TICKET_AMOUNTS[1:]) for item in batch]))
+        tickets.extend(await insert_ticket_batch(connection, event_id, order_id, batch))
     return sorted(tickets, key=lambda row: (row["created_at"], row["id"]))
 
 
 async def insert_ticket_batch(
     connection: AsyncConnection, event_id: str, order_id: str | None,
-    units: list[tuple[str, int, str, str]], *, pricing: list[tuple[int, int, int]] | None = None,
+    units: list[tuple[str, str, str, int, int, int, int, str | None]],
 ) -> list[dict]:
-    """Issue a nonempty batch of (type, original price, email, name) after accounting for inventory."""
+    """Issue (type, email, name, original price, paid price, fee, tax, seat) after inventory accounting."""
     require_transaction(connection)
-    ticket_types, prices, emails, names = zip(*units)
-    paid, fees, taxes = zip(*(pricing if pricing is not None else [(price, 0, 0) for price in prices]))
     async with connection.cursor(row_factory=dict_row) as cursor:
         await cursor.execute("""
-            INSERT INTO tickets (event_id, order_id, id, code, ticket_type_id,
-                                 unit_price_cents, holder_email, holder_name, price_paid_cents, fee_cents, tax_cents)
+            INSERT INTO tickets (event_id, order_id, id, code, ticket_type_id, holder_email, holder_name,
+                                 unit_price_cents, price_paid_cents, fee_cents, tax_cents, seat)
             SELECT %s, %s, unit.*
-            FROM unnest(%s::text[], %s::text[], %s::text[], %s::bigint[], %s::text[], %s::text[],
-                        %s::bigint[], %s::bigint[], %s::bigint[]) AS unit
+            FROM unnest(%s::text[], %s::text[], %s::text[], %s::text[], %s::text[],
+                        %s::bigint[], %s::bigint[], %s::bigint[], %s::bigint[], %s::text[]) AS unit
             RETURNING *
         """, (
             event_id, order_id, [new_id() for _ in units], [new_id() for _ in units],
-            list(ticket_types), list(prices), [email.lower() for email in emails], list(names), list(paid), list(fees), list(taxes),
+            *(list(column) for column in zip(*units)),
         ))
         return await cursor.fetchall()
 
 
-async def tickets_for_order(connection: AsyncConnection, order_id: str) -> list[dict]:
-    async with connection.cursor(row_factory=dict_row) as cursor:
-        await cursor.execute("""
-            SELECT * FROM tickets WHERE order_id = %s ORDER BY created_at, id
-        """, (order_id,))
-        return await cursor.fetchall()
+async def order_tickets(connection: AsyncConnection, order_ids: list[str]) -> dict[str, list[dict]]:
+    tickets = {order_id: [] for order_id in order_ids}
+    if tickets:
+        async with connection.cursor(row_factory=dict_row) as cursor:
+            await cursor.execute("""
+                SELECT * FROM tickets WHERE order_id = ANY(%s) ORDER BY order_id, created_at, id
+            """, (order_ids,))
+            for row in await cursor.fetchall():
+                tickets[row["order_id"]].append(row)
+    return tickets
 
 
 async def page_rows(

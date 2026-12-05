@@ -1,6 +1,6 @@
 # Gatehouse
 
-Gatehouse is the backend API for a multi-tenant event ticketing system. It supports authentication, organization and event management, public discovery, ticket inventory, orders, mock payments, refunds, a financial ledger, FIFO waitlists, coordinated event cancellation, ticket check-in, attendee CSV import and export, event covers, nested teams and signed, team-scoped webhooks.
+Gatehouse is the backend API for a multi-tenant event ticketing system. It supports authentication, organization and event management, public discovery, reserved and general-admission inventory, promo codes, ticket transfers, orders with service fees and tax, mock payments, refunds, a financial ledger, FIFO waitlists, coordinated event cancellation, ticket check-in, attendee CSV import and export, event covers, nested teams and signed, team-scoped webhooks.
 
 ## Run
 
@@ -39,7 +39,7 @@ docker compose -p gatehouse-bench --profile test run --rm --build --no-deps \
 docker compose -p gatehouse-bench --profile test down -v
 ```
 
-The fixture has one organization, 100 events (90 published, 5 cancelled after sales and 5 drafts), 5,200 orders, 11,715 tickets (5,000 complimentary) and 5,410 ledger entries. Each route gets 250 warm-up requests and 2,000 timed requests from 50 closed-loop clients, using default pagination. In the A12.1 rerun on a 4-vCPU arm64 Colima VM, every route's p95 was below the 500 ms requirement, the highest being 375.09 ms for the organization order list. There were no unexpected responses and no invariant violations. The [engineering log](docs/engineering-log.md#a121--final-corrections) has the full table, and the [A10 section](docs/engineering-log.md#a10--full-scale-performance-and-correctness) describes the method and its limitations.
+The fixture has one organization, 100 events (90 published, 5 cancelled after sales and 5 drafts), 5,200 orders, 11,715 tickets (5,000 complimentary) and 5,410 ledger entries. Each route gets 250 warm-up requests and 2,000 timed requests from 50 closed-loop clients, using default pagination. In the Addendum B run on a 4-vCPU arm64 Colima VM, all seven routes were below 500 ms p95. The highest p95 was 358.10 ms for the organization order list. All 14,000 timed requests returned the expected status, and all inventory and financial checks passed. The full results and benchmark method are in the [Addendum B engineering log](docs/engineering-log.md#a13--addendum-b) and the [A10 engineering log](docs/engineering-log.md#a10--full-scale-performance-and-correctness).
 
 ## Identity API
 
@@ -71,42 +71,65 @@ In the table, `E` stands for `/api/orgs/{orgId}/events`.
 
 | Method and path | Access | Body | Success |
 | --- | --- | --- | --- |
-| `POST E` | Owner or staff | `title`, `description`, `timezone`, `starts_at_local`, `ends_at_local`, optional `team_id` | 201 `{event}` |
+| `POST E` | Owner or staff | `title`, `description`, `timezone`, `starts_at_local`, `ends_at_local`, optional `team_id`, `tax_rate_bps` | 201 `{event}` |
 | `GET E` | Member | — | 200 `{items, next_cursor}` |
 | `GET E/{eventId}` | Member | — | 200 `{event, ticket_types}` |
 | `PATCH E/{eventId}` | Owner or staff | Any subset of event creation fields; changing `team_id` needs owner or lead of both teams | 200 `{event}` |
 | `POST E/{eventId}/publish` | Owner or staff | Empty body or empty JSON object | 200 `{event}` |
-| `POST E/{eventId}/ticket-types` | Owner or staff | `name`, `price_cents`, `quantity`, optional `max_per_order`, `sales_start`, `sales_end` | 201 `{ticket_type}` |
-| `PATCH E/{eventId}/ticket-types/{ttId}` | Owner or staff | Any subset of ticket-type creation fields | 200 `{ticket_type}` |
+| `POST E/{eventId}/ticket-types` | Owner or staff | `name`, `price_cents`, either `quantity` or `seats`, optional `fee_cents`, `max_per_order`, `sales_start`, `sales_end` | 201 `{ticket_type}` |
+| `PATCH E/{eventId}/ticket-types/{ttId}` | Owner or staff | Editable ticket-type fields. Seated types have fixed labels and capacity. | 200 `{ticket_type}` |
 | `GET /api/events` | Public | — | 200 `{items, next_cursor}` |
 | `GET /api/events/{eventId}` | Public | — | 200 `{event, ticket_types}` |
+| `GET /api/events/{eventId}/ticket-types/{ttId}/seats` | Public, published event | `limit`, `cursor` | 200 `{items, next_cursor}` |
 
 New events are drafts. Publishing requires a ticket type and is idempotent. Organization members can read all statuses. Public discovery shows published events only and accepts an optional `org` slug on the list. An unknown slug produces an empty list. Private and public lists page oldest first, and cursors are bound to their endpoint and applicable tenant, caller and filter. Event and ticket-type responses use opaque IDs in `org` and `event` references.
 
 Supply an IANA time zone and local timestamps without offsets. The API rejects nonexistent local times and resolves ambiguous times to the earlier UTC instant. A timezone-only edit preserves both local clock values and recalculates their UTC instants. The UTC end must follow the start. UTC responses end in `Z`.
 
-A ticket type accepts integer cents from 0 to 100,000,000, quantity from 1 to 1,000,000 and a per-order maximum from 1 to 1,000 (default 10). The sales window opens at `sales_start` when supplied, and closes at the earlier of `sales_end` and event start. Omit either bound or use JSON null to clear it. `remaining` subtracts both held and sold inventory from quantity. A quantity reduction below held plus sold returns `409 quantity_below_sold`.
+A ticket type accepts integer `price_cents` and `fee_cents` from 0 to 100,000,000. An event accepts integer `tax_rate_bps` from 0 to 2,500. Fees and tax default to zero. General-admission quantities range from 1 to 1,000,000. The per-order limit ranges from 1 to 1,000 and defaults to 10. The sales window opens at `sales_start` when supplied, and closes at the earlier of `sales_end` and event start. Omit either bound or use JSON null to clear it. `remaining` subtracts both held and sold inventory from quantity. A quantity reduction below held plus sold returns `409 quantity_below_sold`.
+
+A seated ticket type accepts 1–5,000 unique labels in `seats`. Each label has 1–10 ASCII letters, digits or hyphens. Labels match without regard to case and responses preserve creation spelling. Its quantity is the label count, `seated` is true and `remaining` counts available seats. The seat map returns `{label, status}` in creation order, with status `available`, `held` or `sold`.
+
+## Promo codes (Addendum B)
+
+All three routes require an organization owner or staff with access to the event. The path prefix is `/api/orgs/{orgId}/events/{eventId}/promo-codes`.
+
+| Method and path | Input | Success |
+| --- | --- | --- |
+| `POST` | `code`, `discount_type`, `discount_value`, optional `max_redemptions`, `ticket_type_ids`, `starts_at`, `ends_at`, `active` | 201 `{promo_code}` |
+| `GET` | `limit`, `cursor` | 200 `{items, next_cursor}` |
+| `PATCH /{promoId}` | `max_redemptions`, `ends_at`, `active` | 200 `{promo_code}` |
+
+Codes use 4–32 ASCII letters, digits or hyphens, are returned uppercase, and are unique per event (`409 promo_code_taken`). The discount is `percent` from 1 to 100 or `amount` from 1 cent. Omit eligible ticket types or supply an empty list to cover all types on the event. An optional UTC validity window includes its start and excludes its end. Codes default to active. A null redemption limit means unlimited, and an explicit limit must be positive. The response includes `id`, `redemptions` and `created_at`. Reducing the limit below the current count returns `409 max_redemptions_below_used`. Use `active: false` to deactivate a code.
+
+Send one optional `promo_code` when creating an order. Missing, inactive, out-of-window and inapplicable codes all return `400 invalid_promo_code`. A full code returns `409 promo_code_exhausted`. A user who already holds or has paid for an order with the code receives `409 promo_code_already_used`. Each successful order reserves one redemption. Cancelling or expiring an unpaid order releases its redemption. Paid, refunded and partially refunded orders retain theirs.
 
 
 ## Orders and tickets
 
 | Method and path | Access | Input | Success |
 | --- | --- | --- | --- |
-| `POST /api/events/{eventId}/orders` | Signed in, published event | `Idempotency-Key` header and `{"items":[{"ticket_type_id":"…","quantity":1}]}` | 201 `{order, tickets}` |
+| `POST /api/events/{eventId}/orders` | Signed in, published event | `Idempotency-Key`, `items` with `ticket_type_id` and `quantity` or `seats`, optional `promo_code` | 201 `{order, tickets}` |
 | `POST /api/orders/{orderId}/pay` | Buyer | `card_number` string | 200 `{order, tickets}` |
 | `POST /api/orders/{orderId}/cancel` | Buyer | Empty body | 200 `{order}` |
 | `GET /api/orders/{orderId}` | Buyer or event organization member | — | 200 `{order, tickets}` |
-| `GET /api/me/orders` | Buyer’s orders | `limit`, `cursor` | 200 `{items, next_cursor}` |
+| `GET /api/me/orders` | Buyer’s orders | `limit`, `cursor` | 200 `{items, next_cursor}`, each order includes `tickets` |
 | `GET /api/me/tickets` | Matching holder email | `limit`, `cursor` | 200 `{items, next_cursor}` |
+| `GET /api/tickets/{ticketId}` | Current holder | — | 200 `{ticket}` |
+| `POST /api/tickets/{ticketId}/transfer` | Current holder | `to_email` | 200 `{ticket}` |
 | `GET /api/orgs/{orgId}/orders` | Owner or staff (team staff: covered events) | `limit`, `cursor` | 200 `{items, next_cursor}` |
 
-Order creation combines duplicate lines before checking each per-order limit. It checks all requested lines against the published event, sales window and remaining inventory. Each order item records its quantity and original unit price in cents. A pending order includes an `expires_at` timestamp and an empty `tickets` array. The default hold lasts 600 seconds. Free orders are paid immediately.
+Order creation combines duplicate lines before checking each per-order limit. It checks all requested lines against the published event, sales window and remaining inventory. Seated lines use `seats` instead of `quantity`. The per-order limit counts all selected labels for a type. Unknown or duplicate labels, including across split lines, return `400 validation_error`. If any requested seat is already held or sold, the entire order returns `409 seat_unavailable`. A pending order includes `expires_at` and an empty `tickets` array. The default hold lasts 600 seconds. A purchase with a zero total is paid immediately.
 
 For mock payments, send the string `4242424242424242` for success or `4000000000000002` for a decline. Payment captures the hold and issues one ticket per unit. A decline leaves the hold in place. Cancelling or expiring a pending order releases its hold. The API processes overdue holds automatically at startup and during operation.
 
-Order objects identify the buyer and event by ID in `user` and `event`. Items carry `ticket_type_id`, `quantity` and `unit_price_cents`. Tickets identify their order and type by ID in `order` and `ticket_type`, and include holder identity, a random code, status and the original unit price. Timestamps use UTC. Lists return order or ticket objects and use the shared oldest-first cursor contract.
+Order items contain `ticket_type_id`, `quantity`, original `unit_price_cents` and assigned labels for seated lines. Orders report `subtotal_cents`, `discount_cents`, `fees_cents`, `tax_cents` and `total_cents`. Each ticket reports `price_paid_cents`, `fee_cents`, `tax_cents`, `refunded_cents`, `seat` and `transfer_count` alongside its original price, holder, status and identifiers. General-admission tickets have a null seat.
 
-Send 1–255 printable ASCII characters as the creation key. A matching key and normalized body replay the original 201, including its original order status and ticket array, while the event remains published. The same buyer and key cannot place another order by changing the event or quantities. A rejected acquisition leaves the key available for a retry. The server keeps keys and payment input out of public order objects.
+Purchases and waitlist promotions snapshot prices when the order is created. Percentage discounts round down per eligible ticket. Amount discounts stop at the ticket price. The service fee is charged in full. Tax applies to the discounted price plus the fee, rounded to the nearest cent with halves rounded up. A zero-price ticket with a fee requires payment.
+
+Send 1–255 printable ASCII characters as the creation key. A matching key and normalized body replay the original 201, including its original order status and ticket array, while the event remains published. Reordering labels or lines, splitting a line or changing the case of a label or promo code preserves the request identity. A different selection, event or promo code with the same key returns `409 idempotency_conflict`. A rejected acquisition leaves the key available for a retry. The server keeps keys and payment input out of public order objects.
+
+A valid ticket can transfer up to three times before its published event starts. The recipient email must differ from the current holder and may belong to someone who has yet to register. A transfer preserves the ticket ID, seat, order and prices and rotates the check-in code. The current holder retrieves the new code through the ticket detail or ticket list. Previous holders receive 404 from the holder routes. Buyers keep their order and see updated holder information with the code omitted for tickets held by someone else. Owners and authorized staff retain access to codes through organization-scoped views.
 
 ## Refunds, ledger, waitlists and event cancellation
 
@@ -119,13 +142,13 @@ Send 1–255 printable ASCII characters as the creation key. A matching key and 
 | `GET /api/events/{eventId}/ticket-types/{ttId}/waitlist/me` | Signed in | — | 200 `{position}` or 404 |
 | `POST /api/orgs/{orgId}/events/{eventId}/cancel` | Owner | No body | 200 `{event}` |
 
-Refunds apply to tickets of a `paid` or `partially_refunded` order. The amount is the sum of the selected tickets' original purchase prices. Refunded tickets become `void`, their inventory is released and the order becomes `refunded` once every ticket is void, otherwise `partially_refunded`. A ticket from another order returns `400 validation_error`. A void ticket returns `409 already_refunded` and a checked-in ticket returns `409 ticket_checked_in`. Any failure refunds nothing. Duplicate IDs in one request count once. Keys behave like order keys: a matching key and ticket set replay the original 201, a different request with the same key returns `409 idempotency_conflict`, and a failed request leaves the key unused. A refund object contains `id`, `order`, sorted `ticket_ids`, `amount_cents` and `created_at`.
+Refunds apply to tickets of a `paid` or `partially_refunded` order. The refund returns the selected tickets' discounted prices and tax to the original buyer. The service fee is retained and each void ticket stores its refunded amount. Refunded tickets become `void`, their inventory is released and the order becomes `refunded` once every ticket is void, otherwise `partially_refunded`. A ticket from another order returns `400 validation_error`. A void ticket returns `409 already_refunded` and a checked-in ticket returns `409 ticket_checked_in`. Any failure refunds nothing. Duplicate IDs in one request count once. Keys behave like order keys: a matching key and ticket set replay the original 201, a different request with the same key returns `409 idempotency_conflict`, and a failed request leaves the key unused. A refund object contains `id`, `order`, sorted `ticket_ids`, `amount_cents` and `created_at`.
 
-Ledger items contain `id`, `org`, `order`, `type` (`payment` or `refund`), `amount_cents` and `created_at`, oldest first. Every successful ordinary refund creates one ledger entry, including refunds for zero cents. Replays return the original response. `summary` reports the sum of payments as `gross_cents`, the sum of refunds as `refunded_cents` and the difference as `net_cents`. Issuing a free order creates no payment entry.
+Ledger items contain `id`, `org`, `order`, `type` (`payment` or `refund`), `amount_cents` and `created_at`, oldest first. Every successful ordinary refund creates one ledger entry, including refunds for zero cents. Replays return the original response. `summary` reports the sum of payments as `gross_cents`, the sum of refunds as `refunded_cents` and the difference as `net_cents`. It also returns retained `fees_cents` and `tax_cents`. For team leads, the summary covers the same led events as the entry list. Issuing a free order creates no payment entry.
 
-A waitlist accepts a user while the ticket type has zero remaining units and the event has not started. Positions start at 1 and are first come, first served. Joining twice returns `409 already_on_waitlist`, available inventory returns `409 not_sold_out` and a started event returns `409 sales_closed`. When an order cancellation, expiry, refund or capacity increase frees units, the same transaction promotes the first waiting users, including after event start. Each promoted user receives a one-ticket order with a pending hold for `ORDER_HOLD_SECONDS` or a paid order with the issued ticket if the price is zero. Released units become available for other acquisitions once the queue is empty. Public purchases and new waitlist joins close at event start.
+A waitlist accepts a user while the ticket type has zero remaining units and the event has not started. Positions start at 1 and are first come, first served. Joining twice returns `409 already_on_waitlist`, available inventory returns `409 not_sold_out` and a started event returns `409 sales_closed`. When an order cancellation, expiry, refund or capacity increase frees units, the same transaction promotes the first waiting users, including after event start. Each promoted user receives a one-ticket order without a promo. Seated promotions assign a specific seat and start pending even at a zero total. Available seats are assigned to waiting users in seat creation order. A zero-total general-admission promotion settles immediately. Released units become available for other acquisitions once the queue is empty. Public purchases and new waitlist joins close at event start.
 
-Cancelling an event is permanent and allowed for draft, published and started events. It voids every remaining ticket, including checked-in and complimentary tickets, refunds original paid amounts, cancels pending orders, clears waitlists without promoting anyone and removes the event from public routes. A second cancellation returns `409 event_cancelled`. Voiding a complimentary ticket releases its sold unit without creating a refund or ledger entry.
+Cancelling an event is permanent and allowed for draft, published and started events. It voids every remaining ticket, including checked-in and complimentary tickets, refunds each of those tickets' paid price, fee and tax, cancels pending orders, clears waitlists without promoting anyone and removes the event from public routes. Tickets voided by earlier refunds retain their recorded refund. A second cancellation returns `409 event_cancelled`. Voiding a complimentary ticket releases its sold unit without creating a refund or ledger entry.
 
 ## Check-in, attendees and covers
 
@@ -140,11 +163,11 @@ In this table, `E` stands for `/api/orgs/{orgId}/events/{eventId}`.
 | `PUT E/cover` | Owner or staff | Multipart `file` field with PNG or JPEG | 200 `{cover_url}` |
 | `GET /api/events/{eventId}/cover` | Public, published event | — | 200 PNG or JPEG bytes |
 
-Check-in moves a valid ticket to `checked_in`, records the PostgreSQL UTC time in `checked_in_at` and leaves inventory unchanged. It returns `409 already_checked_in` or `409 ticket_void` for those states and `404 not_found` for codes outside the event or unknown codes. The attendee list includes all ticket states and holder information. It uses oldest-first pagination, with cursors tied to the organization, event, caller and `q`. Search is a case-insensitive substring match on holder name or email. `%` and `_` are literal characters.
+Check-in moves a valid ticket to `checked_in`, records the PostgreSQL UTC time in `checked_in_at` and leaves inventory unchanged. It returns `409 already_checked_in` or `409 ticket_void` for those states and `404 not_found` for codes outside the event or unknown codes. Check-in and attendee responses include the seat and current holder. The attendee list includes all ticket states. It uses oldest-first pagination, with cursors tied to the organization, event, caller and `q`. Search is a case-insensitive substring match on holder name or email. `%` and `_` are literal characters.
 
-CSV imports accept up to 1,048,576 file bytes and 1,000 data rows following the exact header `email,name,ticket_type`. Names are preserved and emails use the same lowercase normalization as registration. Ticket-type names are exact and case-sensitive. A blank or invalid row or an unknown or ambiguous ticket type produces a row-numbered error. Repeated attendees can receive one ticket per valid row. Each complimentary ticket consumes a sold unit and has zero original price and a null order. Insufficient inventory yields `409 sold_out` before any import ticket is issued. Cancelled events reject import with `409 event_cancelled`.
+CSV imports accept up to 1,048,576 file bytes and 1,000 data rows following the exact header `email,name,ticket_type`. Names are preserved and emails use the same lowercase normalization as registration. Ticket-type names are exact and case-sensitive. A blank or invalid row or an unknown, ambiguous or seated ticket type produces a row-numbered error. Repeated attendees can receive one ticket per valid row. Each complimentary ticket consumes a sold unit and has zero price, fee and tax, with a null order. Insufficient inventory yields `409 sold_out` before any import ticket is issued. Cancelled events reject import with `409 event_cancelled`.
 
-CSV export streams all event tickets with columns `ticket_id,email,name,ticket_type,status,checked_in_at`. Values that spreadsheet apps may interpret as formulas are prefixed with an apostrophe in the export. Stored names, email and ticket types retain their original values. Each API process streams two exports at a time. Further authorized exports wait for a free slot without holding a database connection; see [Known limitations](#known-limitations).
+CSV export streams all event tickets with columns `ticket_id,email,name,ticket_type,seat,status,checked_in_at`. Values that spreadsheet apps may interpret as formulas are prefixed with an apostrophe in the export. Stored names, email and ticket types retain their original values. Each API process streams two exports at a time. Further authorized exports wait for a free slot without holding a database connection; see [Known limitations](#known-limitations).
 
 Covers are limited to 5,242,880 file bytes and stored in PostgreSQL. The server detects and decodes PNG or JPEG from the bytes, up to 25 million total decoded pixels across at most 100 frames. Each upload replaces the previous image atomically. An event has `cover_url: null` until its first upload. Public retrieval returns the detected image type and returns `404 not_found` for a draft, cancelled, missing, or coverless event. Imports and covers enforce their file limits and a separate 64 KiB allowance for multipart framing and fields.
 
@@ -179,7 +202,7 @@ In this table, `W` stands for `/api/orgs/{orgId}/webhooks`.
 | `DELETE W/{webhookId}` | Owner (any), lead (own) | Empty | 204 |
 | `GET W/{webhookId}/deliveries` | Owner (any), lead (own) | `limit`, `cursor` | 200 `{items, next_cursor}` |
 
-Supported events are `order.paid`, `order.refunded`, `ticket.checked_in`, `waitlist.promoted` and `event.cancelled`. Duplicate names collapse and unknown names return `400 validation_error`. A webhook object contains `id`, `org`, `url`, `events`, `scope` (`organization` or `lead`), `created_by` and `created_at`. The `secret` appears only in the creation response. Each delivery-history item is one attempt: `id`, `webhook_id`, `event_id`, `event_type`, `attempt` (1–5), `status_code` (null when no response arrived), `outcome` (`in_progress`, `succeeded` or `failed`), `error`, `created_at` and `completed_at`. Lists are oldest first, default 50, maximum 100, with cursors bound to the caller, organization and webhook.
+Supported events are `order.paid`, `order.refunded`, `ticket.checked_in`, `waitlist.promoted`, `event.cancelled` and `ticket.transferred`. Duplicate names collapse and unknown names return `400 validation_error`. A webhook object contains `id`, `org`, `url`, `events`, `scope` (`organization` or `lead`), `created_by` and `created_at`. The `secret` appears only in the creation response. Each delivery-history item is one attempt: `id`, `webhook_id`, `event_id`, `event_type`, `attempt` (1–5), `status_code` (null when no response arrived), `outcome` (`in_progress`, `succeeded` or `failed`), `error`, `created_at` and `completed_at`. Lists are oldest first, default 50, maximum 100, with cursors bound to the caller, organization and webhook.
 
 **Team scope.** A webhook created by an owner receives every subscribed event in the organization. A webhook created by a lead belongs to that lead and receives an event only if, when the event fires, the event's team is in the subtree of a team the creator leads. Unassigned events have no lead. A lead lists, deletes and reads history only for their own webhooks; anything else returns 404. Staff who lead nothing get 403. A lead who loses lead status keeps their webhooks, which receive nothing new until they lead again. Missed events are not replayed. Removal from the organization works the same way. A webhook's scope is fixed when it is created and never changes with its creator's role.
 
@@ -191,6 +214,8 @@ Supported events are `order.paid`, `order.refunded`, `ticket.checked_in`, `waitl
 Receivers should verify the signature over the exact bytes received and deduplicate on `id`. Delivery runs in the background and never delays or fails the API request that triggered it. A non-2xx response, any redirect (never followed) or no response within five seconds is a failed attempt. A webhook gets at most five attempts, and the delay after failed attempt n is `WEBHOOK_RETRY_BASE_SECONDS × 2^(n−1)` (2 s by default). Deliveries and retry schedules are stored in PostgreSQL and resume after a restart. Deleting a webhook cancels its queued and scheduled attempts. An attempt already in flight is recorded as failed with error `interrupted`, because its request cannot be recalled. A result committed before the deletion is kept.
 
 **Destinations.** Only `http` and `https` URLs without credentials or fragments are accepted. Registration rejects any destination that resolves to a loopback, private, link-local, cloud metadata or other non-public address, including IPv4-mapped and alternate numeric forms. Each attempt resolves the name again, rejects it if any answer is forbidden and connects to a validated address, keeping certificate and hostname verification for HTTPS. Proxy environment variables are ignored. If the resolver itself fails, registration returns `503 service_unavailable` and can be retried. A name that does not exist is still accepted. `WEBHOOK_ALLOWED_HOSTS` (default empty) is a comma-separated list of exact hostnames, matched case-insensitively, that skip the address check. [D18](DECISIONS.md#d18--webhook-engine-and-team-scoped-recipients-a08) describes the design and its guarantees.
+
+A `ticket.transferred` notification contains the ticket without its code, plus `from_email` and `to_email`. Delivery subscriptions follow the same event-time team scope as other notifications.
 
 ## Architecture
 

@@ -160,3 +160,18 @@ The source is the founder's December 5 A12.1 assignment, which follows from the 
 | C03 | At 100 clients, 23 of 100 orders and 124 of 300 public reads got `503` | Pool `max_waiting` raised from 64 to 128. Pool size and timeout unchanged | A12.1 load probe before and after the change, plus the repeated official benchmark |
 | C04 | `README.md` had no known-limitations section (submission item 3) | Section added | [README](../README.md#known-limitations) |
 
+## A13 — Addendum B
+
+The operative source is the December 5 A13 assignment, preserved privately. The 50 pre-B endpoints remain in scope. Addendum B adds six endpoints, for 56 functional routes plus health.
+
+| ID | Brief | Observable acceptance | Implementation and evidence |
+| --- | --- | --- | --- |
+| B01.1 | §5 | Validate event tax and ticket-type fees. Snapshot per-ticket discount, fee, rounded tax and order totals at creation. Charge fees on zero-priced tickets. Complimentary tickets are zero-value. | Migrations 0009–0012, shared `orders/pricing.py`, `test_combined_pricing_transfer_refund_fifo_and_ledger`, `test_amount_cap_zero_price_fee_and_complimentary` |
+| B01.2 | §5 | Ordinary refunds return price paid plus tax. Event cancellation also returns fees on remaining tickets. Ledger totals reconcile for owners and leads. | `finance/service.py`, cancellation and scoped-ledger Addendum B tests, benchmark reconciliation, D21 |
+| B02.1 | §6 | Covered organizers create, page and edit codes. Validate code, scope, window, value and limits. | `orders/promo_routes.py`, `test_promo_management_scope_pagination_and_field_validation` |
+| B02.2 | §6 | Reject invalid, exhausted or reused codes. Reserve one redemption per order. Release unpaid redemptions. Replay exactly and prevent concurrent oversubscription. | `orders/promos.py`, promo reservation, event cancellation and overlapping promo tests, D22 |
+| B03.1 | §7 | Create fixed seat maps and page in creation order. Normalize selected labels and split lines. Apply all-or-nothing reservation and existing per-order limits. | `events/seats.py`, seat validation, cursor, idempotency and 50-client overlap tests |
+| B03.2 | §7 | Integrate seats with settlement, expiry, cancellation, refunds, FIFO promotion, check-in and CSV. | `orders/inventory.py`, `waitlist/service.py`, `attendees/service.py`, free seated FIFO and combined lifecycle tests |
+| B04.1 | §8 | Current holder reads and transfers. Enforce transfer limit and ticket/event state. Rotate the code, preserve financials and hide the new code from the former holder. | `orders/tickets.py`, transfer claim and closed-event tests, combined lifecycle, D23 |
+| B04.2 | §8 | Verify check-in and refund race outcomes, one winner for concurrent transfers and one logical team-scoped webhook event. | Ordered PostgreSQL lock-barrier tests and `test_transfer_webhook_delivers_once_and_uses_led_event_scope` |
+| B05 | §§11–14 | Verify full TCP/PostgreSQL regression, 50-client official benchmark, clean Docker startup, upgrade and persistence. | [Engineering log](engineering-log.md#a13--addendum-b) |

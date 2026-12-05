@@ -11,7 +11,7 @@ from gatehouse.api.input import DEFAULT_BODY_BYTES, decode_json, read_body, requ
 from gatehouse.api.pagination import CursorScope, Position, make_page, page_inputs
 from gatehouse.api.serialization import json_response
 from gatehouse.db.transactions import read_snapshot, transaction
-from gatehouse.events import models, store
+from gatehouse.events import models, seats, store
 from gatehouse.events.access import event_access
 from gatehouse.identity.auth import authenticate
 from gatehouse.identity.permissions import OrgAction, forbidden, not_found, require_published_event
@@ -145,8 +145,10 @@ async def publish_event(request: Request, orgId: str, eventId: str) -> JSONRespo
 @router.post("/orgs/{orgId}/events/{eventId}/ticket-types")
 async def create_ticket_type(request: Request, orgId: str, eventId: str) -> JSONResponse:
     async with event_write(request, orgId, OrgAction.EDIT_TICKET_TYPES, event_id=eventId) as (connection, _, event, _, body):
-        values = models.ticket_values(write_data(request, body))
-        ticket = await store.create_ticket_type(connection, event, values)
+        values, labels = models.ticket_values(write_data(request, body))
+        ticket = await store.create_ticket_type(connection, event, values, seated=labels is not None)
+        if labels is not None:
+            await seats.create_seats(connection, ticket, labels)
     return json_response({"ticket_type": models.public_ticket_type(ticket)}, status_code=201)
 
 
@@ -155,7 +157,12 @@ async def update_ticket_type(request: Request, orgId: str, eventId: str, ttId: s
     async with event_write(
         request, orgId, OrgAction.EDIT_TICKET_TYPES, event_id=eventId, ticket_type_id=ttId,
     ) as (connection, _, event, ticket, body):
-        values = models.ticket_values(write_data(request, body, models.ticket_input(ticket)))
+        data = write_data(request, body)
+        if isinstance(data, dict):
+            if "seats" in data or (ticket["seated"] and "quantity" in data):
+                raise APIError("validation_error", "Seat labels and seated capacity cannot change.")
+            data = {**models.ticket_input(ticket), **data}
+        values, _ = models.ticket_values(data)
         conflict = None
         try:
             updated = await store.update_ticket_type(connection, event, ticket, values)
@@ -218,3 +225,26 @@ async def inventory_detail(
         await expire_event_orders(connection, event)
         tickets = await store.list_ticket_types(connection, event_id)
     return event_detail(event, tickets)
+
+
+@router.get("/events/{eventId}/ticket-types/{ttId}/seats")
+async def public_seat_map(request: Request, eventId: str, ttId: str) -> JSONResponse:
+    pool = request.app.state.pool
+    scope = CursorScope("public_seats", None, {"event": eventId, "ticket_type": ttId})
+    async with read_snapshot(pool) as connection:
+        event = await store.require_event(connection, eventId, published_only=True)
+        ticket = await store.require_ticket_type(connection, eventId, ttId)
+        limit, after = page_inputs(request, scope)
+        overdue = ticket["seated"] and await has_overdue_orders(connection, eventId)
+        if not overdue:
+            rows = await seats.page_seats(connection, ttId, limit, after)
+    if overdue:
+        async with transaction(pool) as connection:
+            event = await store.lock_event_for_write(connection, event["organization_id"], eventId)
+            require_published_event(published=event["status"] == "published")
+            await expire_event_orders(connection, event)
+            rows = await seats.page_seats(connection, ttId, limit, after)
+    page = make_page(rows, limit, lambda row: Position(ticket["created_at"], row["id"]),
+                     request.app.state.cursors, scope)
+    page["items"] = [{"label": row["label"], "status": row["status"]} for row in page["items"]]
+    return json_response(page)
