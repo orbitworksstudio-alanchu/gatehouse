@@ -262,7 +262,8 @@ async def test_order_validation_atomicity_and_large_duplicate_body(shop):
     _, event, (room, sold) = await fixture_event(shop, {"price_cents": 100_000_000, "quantity": 1000, "max_per_order": 1000},
                                                 {"price_cents": 100, "quantity": 1, "max_per_order": 2})
     _, _, (foreign,) = await fixture_event(shop, {})
-    assert_error(await create(client, event, buyer, line("bad")), 400, "validation_error")
+    for malformed in ("bad", room + "\n"):
+        assert_error(await create(client, event, buyer, line(malformed)), 400, "validation_error")
     for lines in ((line(sold, 2), line(foreign)), (line(foreign), line(sold, 2))):
         assert_error(await create(client, event, buyer, *lines), 400, "validation_error")
     assert_error(await create(client, event, buyer, line(sold, 2), line(sold)), 400, "max_per_order_exceeded")
@@ -333,6 +334,8 @@ async def test_idempotency_scope_snapshot_and_retry(shop):
     assert created(await create(client, event, buyer, line(two), line(one), line(one), key="shared")) == original
     assert_error(await create(client, event, buyer, line(two), key="shared"), 409, "idempotency_conflict")
     assert_error(await create(client, other, buyer, line(three), key="shared"), 409, "idempotency_conflict")
+    # An exact body from the original event cannot replay into another event URL.
+    assert_error(await create(client, other, buyer, line(one, 2), line(two), key="shared"), 400, "validation_error")
     independent = created(await create(client, event, other_buyer, line(two), key="shared"))
     assert independent["order"]["id"] != original["order"]["id"]
     assert (await cancel(client, original["order"], buyer)).json() == {"order": {**original["order"], "status": "cancelled"}}
@@ -366,6 +369,7 @@ async def test_buyer_actions_and_tenant_pagination(shop):
     assert_error(await client.get(order_path(order)), 401, "unauthenticated")
     assert_error(await client.get(f"/api/orgs/{org['id']}/orders?limit=0", headers=headers(outsider)), 404, "not_found")
     assert_error(await client.get(f"/api/orgs/{elsewhere['id']}/orders", headers=headers(owner)), 404, "not_found")
+    await add_member(client, elsewhere, outsider, owner)
 
     second = created(await create(client, event, buyer, line(ticket)))["order"]
     paid = await pay(client, order, buyer)
@@ -385,6 +389,10 @@ async def test_buyer_actions_and_tenant_pagination(shop):
         assert [row["id"] for row in page["items"]] == [order["id"]]
         cursor = page["next_cursor"]
         assert cursor
+        if endpoint == org_url and actor == owner:
+            crossed = await client.get(f"/api/orgs/{elsewhere['id']}/orders", headers=headers(actor),
+                                       params={"cursor": cursor})
+            assert_error(crossed, 400, "validation_error")
         second_page = await client.get(endpoint, headers=headers(actor), params={"limit": "1000", "cursor": cursor})
         assert second_page.json() == {"items": [second], "next_cursor": None}
         cross_endpoint = "/api/me/tickets" if endpoint == "/api/me/orders" else "/api/me/orders"

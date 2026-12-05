@@ -89,7 +89,7 @@ A ticket type accepts integer cents from 0 to 100,000,000, quantity from 1 to 1,
 
 Order creation combines duplicate lines before checking each per-order limit. It checks all requested lines against the published event, sales window and remaining inventory. Each order item records its quantity and original unit price in cents. A pending order includes an `expires_at` timestamp and an empty `tickets` array. The default hold lasts 600 seconds. Free orders are paid immediately.
 
-For mock payments, send `4242424242424242` for success or `4000000000000002` for a decline. Payment captures the hold and issues one ticket per unit. A decline leaves the hold in place. Cancelling or expiring a pending order releases its hold. The API processes overdue holds automatically at startup and during operation.
+For mock payments, send the string `4242424242424242` for success or `4000000000000002` for a decline. Payment captures the hold and issues one ticket per unit. A decline leaves the hold in place. Cancelling or expiring a pending order releases its hold. The API processes overdue holds automatically at startup and during operation.
 
 Order objects identify the buyer and event by ID in `user` and `event`. Items carry `ticket_type_id`, `quantity` and `unit_price_cents`. Tickets identify their order and type by ID in `order` and `ticket_type`, and include holder identity, a random code, status and the original unit price. Timestamps use UTC. Lists return order or ticket objects and use the shared oldest-first cursor contract.
 
