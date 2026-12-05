@@ -11,7 +11,7 @@ from gatehouse.api.errors import APIError
 from gatehouse.api.input import StrictRequest, decode_json, read_body, require_json_media_type, validate_fields
 from gatehouse.api.pagination import CursorScope, Position, make_page, page_inputs
 from gatehouse.api.serialization import json_response
-from gatehouse.db.transactions import transaction
+from gatehouse.db.transactions import read_snapshot, transaction
 from gatehouse.identity.auth import authenticate
 from gatehouse.identity.models import Name, public_user, validate_empty_body
 from gatehouse.identity.organizations import member_target, require_org_access
@@ -55,7 +55,7 @@ async def team_write(request: Request, org_id: str, team_id: str | None, check) 
     """Authorize without a lock, receive the bounded body, then lock and authorize again."""
     principal = await authenticate(request)
     pool = request.app.state.pool
-    async with pool.connection() as connection:
+    async with read_snapshot(pool) as connection:
         check(*await resolve(connection, org_id, principal.user_id, team_id, lock=False))
     body = await read_body(request, max_bytes=BODY_LIMIT)
     async with transaction(pool) as connection:
@@ -189,7 +189,7 @@ async def remove_team_member(request: Request, orgId: str, teamId: str, userId: 
         require_manager(scope, team)
         return scope
 
-    async with pool.connection() as connection:
+    async with read_snapshot(pool) as connection:
         await authorize(connection, lock=False)
     body = await read_body(request, max_bytes=BODY_LIMIT)
     async with transaction(pool) as connection:

@@ -283,7 +283,36 @@ The A08 runtime gains `httpcore` 1.0.9 and `certifi`, both already pinned with h
 - External receipt is at least once. A crash after sending but before recording can repeat a receipt with the same `id` and body, so receivers should deduplicate on `id`. Logical deliveries are exactly once.
 - An interrupted attempt is detected only when its 30-second lease expires. A request already sent when its webhook is deleted cannot be recalled.
 - Each API process runs one worker with 16 concurrent attempts and no per-destination rate limiting. A slow destination occupies a slot for up to five seconds per attempt.
-- DNS uses the system resolver in the event loop's thread pool. A stalled lookup is abandoned after two seconds, but its thread finishes only when the OS resolver returns. Unresolvable names are accepted at registration and fail at delivery.
+- DNS uses the system resolver. A stalled lookup is abandoned after two seconds, but its thread finishes only when the OS resolver returns. Since A09 those threads come from a dedicated bounded pool of 16. Names that do not exist are accepted at registration and fail at delivery.
 - Secrets are encrypted under a key derived from the mounted application key. Replacing that key makes existing secrets unusable, and their deliveries are marked failed.
 - Eligibility writers (team membership, reparenting, organization removal and webhook writes) wait for in-flight event commits in the same organization, and those commits wait for them. Both are short.
 - History lists attempts only, so a queued delivery with no attempt yet does not appear. History is kept indefinitely, with no retention policy.
+
+## A09 — Security hardening (partial)
+
+A09 was a security review assignment, and its session was interrupted by a usage limit before it documented or committed anything. During A10.1 the founder authorized committing its working-tree changes. This entry records only what the private A09 evidence and the A10 runs show. It does not claim that the full A09 assignment passed.
+
+**Changes.**
+
+- Authorization pre-checks that run before a request body is read now use a read-only REPEATABLE READ snapshot (`read_snapshot`), so multi-query visibility checks see one committed view. This applies to events, orders, refunds, waitlists, check-in, imports, covers, membership, team and webhook writes.
+- CSV export authorizes and streams inside one snapshot opened in the ASGI response, so the connection is released when the client disconnects. Each API process allows two concurrent exports and returns `503 service_unavailable` when both are busy.
+- Webhook DNS runs in its own 16-thread pool. When every slot is held by a lookup that has not returned, registration fails fast instead of queuing.
+- A name that does not exist is still accepted at registration, but a resolver failure now returns `503 service_unavailable`.
+- Deprecated IPv6 site-local addresses (`fec0::/10`) are now forbidden.
+- Deleting a webhook marks its in-flight attempts `failed` with error `interrupted`. A result committed before the deletion is kept, and later results are ignored.
+- The worker's finish step locks the delivery before its attempt, the same order recovery uses.
+
+**Evidence.**
+
+- Gitleaks found no leaks in the 19-commit history or the tracked files at the start of A09.
+- `pip-audit` 2.10.1 found no known vulnerabilities in the locked Python dependencies.
+- A targeted A09 run passed 37 of 37 selected tests.
+- The A09 full-suite candidate log ends partway through the run.
+- The exact patch, byte-identical to the private A09 candidate patch, passed the full suite twice in A10 (320 of 320 each time) and the A10 benchmark and Docker checks. The new tests cover the export authorization snapshot, order actions during concurrent membership removal, DNS slot retention after a timeout, the registration 503 and terminal attempts after deletion.
+
+**Outstanding.**
+
+- A Trivy scan of the two pinned base images reported OS-package advisories: PostgreSQL had 1 critical and 39 high, and Python had 2 critical and 84 high. They were not triaged, and no base image was changed.
+- The two-export limit has no dedicated test.
+- The A09 upgrade lifecycle probe ran, but its log does not record a pass or fail result.
+- No A09 security report or checkpoint was written.

@@ -12,7 +12,9 @@ import ipaddress
 import os
 import socket
 import statistics
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 
 import httpcore
@@ -28,7 +30,8 @@ from gatehouse.main import create_app
 from gatehouse.orders.expiry import expire_due_batch
 from gatehouse.webhooks import delivery, destinations
 from gatehouse.webhooks.destinations import InvalidDestination, forbidden_address, parse_url
-from gatehouse.webhooks.worker import backoff_seconds
+from gatehouse.webhooks.secrets import SecretBox
+from gatehouse.webhooks.worker import backoff_seconds, claim_due, finish
 from test_attendees import scan
 from test_events import new_event, new_ticket, publish
 from test_finance import finance_reconcile, join as wait_join, refund
@@ -225,7 +228,7 @@ def test_parses_safe_urls_and_preserves_host_and_target():
     "100.100.100.200", "192.0.0.192", "100.64.0.1", "0.0.0.0", "255.255.255.255", "224.0.0.1", "240.0.0.1",
     "198.18.0.1", "192.0.2.1", "::1", "::", "fe80::1", "fd00:ec2::254", "fc00::1", "ff02::1", "::ffff:127.0.0.1",
     "::ffff:169.254.169.254", "::ffff:10.0.0.1", "64:ff9b::7f00:1", "2002:7f00:1::", "2001::1", "::127.0.0.1",
-    "fe80::1%eth0",
+    "fe80::1%eth0", "fec0::1",
 ])
 def test_forbidden_addresses(address):
     assert forbidden_address(ipaddress.ip_address(address))
@@ -234,6 +237,36 @@ def test_forbidden_addresses(address):
 @pytest.mark.parametrize("address", ["93.184.216.34", "1.1.1.1", "2606:4700::1111", "::ffff:93.184.216.34"])
 def test_public_addresses_are_allowed(address):
     assert not forbidden_address(ipaddress.ip_address(address))
+
+
+async def test_timed_out_dns_keeps_its_bounded_worker_slot(monkeypatch):
+    started, release = threading.Event(), threading.Event()
+    calls = []
+
+    def lookup(host, port, *args):
+        calls.append(host)
+        started.set()
+        release.wait(2)
+        return [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("93.184.216.34", port))]
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        monkeypatch.setattr(destinations, "_dns_executor", executor)
+        monkeypatch.setattr(destinations, "_dns_slots", threading.BoundedSemaphore(1))
+        monkeypatch.setattr(destinations, "DNS_TIMEOUT_SECONDS", 0.1)
+        monkeypatch.setattr(socket, "getaddrinfo", lookup)
+        target_url = parse_url("https://receiver.example/")
+        try:
+            with pytest.raises(destinations.ResolutionUnavailable):
+                await destinations.check_registration(target_url, ())
+            assert started.is_set()
+            with pytest.raises(destinations.ResolutionUnavailable):
+                await destinations.check_registration(target_url, ())
+            assert calls == [target_url.host]
+        finally:
+            release.set()
+    with ThreadPoolExecutor(max_workers=1) as fresh_executor:
+        monkeypatch.setattr(destinations, "_dns_executor", fresh_executor)
+        assert await destinations.validated_addresses(target_url, ()) == [ipaddress.ip_address("93.184.216.34")]
 
 
 async def test_allowlist_is_exact_and_case_insensitive(dns):
@@ -688,6 +721,20 @@ async def test_deletion_cancels_scheduled_attempts_and_prevents_capture(shop, re
 
 
 # ---- D. SSRF at registration and delivery ----
+
+@db
+async def test_registration_returns_retryable_error_when_resolver_is_unavailable(shop, dns):
+    client, _, owner, org = shop
+
+    def unavailable():
+        raise socket.gaierror(socket.EAI_AGAIN, "Temporary DNS failure")
+
+    dns["receiver.example"] = unavailable
+    response = await client.post(hooks_url(org), headers=headers(owner),
+                                 json={"url": "https://receiver.example/", "events": ["order.paid"]})
+    assert_error(response, 503, "service_unavailable")
+    assert (await client.get(hooks_url(org), headers=headers(owner))).json()["items"] == []
+
 
 @db
 async def test_registration_ssrf_rules(shop, dns):
@@ -1151,6 +1198,41 @@ async def test_rollback_and_historical_outbox_rows_create_no_deliveries(shop):
 
 
 # ---- Restart recovery ----
+
+@db
+@pytest.mark.parametrize("delete_before_finish", [False, True])
+async def test_claimed_webhook_has_a_terminal_attempt(pause_webhooks, shop, receiver, delete_before_finish):
+    client, pool, owner, org = shop
+    _, event, ticket = await shop_event(client, org, owner)
+    webhook, _ = await subscribe(client, org, owner, target(receiver), ["order.paid"])
+    await paid_order(client, event, await register(client), ticket)
+    ((delivery_id,),) = await query(pool, """
+        UPDATE webhook_deliveries SET next_attempt_at = '-infinity' WHERE subscription_id = %s RETURNING id
+    """, (webhook["id"],))
+    claim, = await claim_due(pool, SecretBox(a08_settings().cursor_key), RETRY_BASE, 1)
+    assert claim.delivery_id == delivery_id
+
+    result = delivery.AttemptResult(204, None)
+    if delete_before_finish:
+        assert (await client.delete(f"{hooks_url(org)}/{webhook['id']}", headers=headers(owner))).status_code == 204
+        assert (await attempts_of(pool, webhook))[0][:4] == (1, None, "failed", "interrupted")
+        await finish(pool, claim, result, RETRY_BASE)
+    else:
+        async with asyncio.timeout(10), asyncio.TaskGroup() as tasks:
+            async with transaction(pool) as connection:
+                await connection.execute("SELECT id FROM webhook_deliveries WHERE id = %s FOR UPDATE", (delivery_id,))
+                tasks.create_task(finish(pool, claim, result, RETRY_BASE))
+                await wait_for_lock_waiters(pool, 1, "%webhook_deliveries%")
+                # Completion is still waiting for the delivery and has not locked the attempt.
+                await connection.execute("SELECT id FROM webhook_attempts WHERE id = %s FOR UPDATE NOWAIT",
+                                         (claim.attempt_id,))
+
+    status, attempt = ("cancelled", (1, None, "failed", "interrupted")) if delete_before_finish else (
+        "succeeded", (1, 204, "succeeded", None))
+    assert await query(pool, "SELECT status, lease_token FROM webhook_deliveries WHERE id = %s",
+                       (delivery_id,)) == [(status, None)]
+    assert (await attempts_of(pool, webhook))[0][:4] == attempt
+
 
 @db
 async def test_restart_recovers_queued_scheduled_and_interrupted_deliveries(dns, monkeypatch, receiver):

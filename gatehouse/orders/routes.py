@@ -9,7 +9,7 @@ from gatehouse.api.input import parse_json, read_body
 from gatehouse.api.pagination import CursorScope, Position, make_page, page_inputs
 from gatehouse.api.serialization import json_response
 from gatehouse.db.idempotency import require_key
-from gatehouse.db.transactions import transaction
+from gatehouse.db.transactions import read_snapshot, transaction
 from gatehouse.events.store import require_event
 from gatehouse.identity.auth import Principal, authenticate
 from gatehouse.identity.organizations import organization_role
@@ -68,7 +68,7 @@ def mock_payment(card_number: object) -> bool:
 async def buyer_action(request: Request, order_id: str, action: OrderAction) -> JSONResponse:
     principal = await authenticate(request)
     pool = request.app.state.pool
-    async with pool.connection() as connection:
+    async with read_snapshot(pool) as connection:
         order = await visible_order(connection, principal, order_id, action)
     payment_approved = None
     if action == OrderAction.PAY:

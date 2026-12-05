@@ -45,6 +45,14 @@ async def transaction(pool: AsyncConnectionPool) -> AsyncIterator[AsyncConnectio
             yield connection
 
 
+@asynccontextmanager
+async def read_snapshot(pool: AsyncConnectionPool) -> AsyncIterator[AsyncConnection]:
+    """Keep multi-query visibility checks on one committed view without taking write locks."""
+    async with transaction(pool) as connection:
+        await connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        yield connection
+
+
 def require_transaction(connection: AsyncConnection) -> None:
     if connection.info.transaction_status != TransactionStatus.INTRANS:
         raise RuntimeError("This operation requires an active database transaction.")

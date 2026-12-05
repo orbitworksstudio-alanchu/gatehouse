@@ -1,10 +1,13 @@
 """Tenant-authorized check-in, attendee listing and CSV endpoints."""
 
+from contextlib import aclosing
 from typing import Annotated
 
+from anyio import WouldBlock
 from fastapi import APIRouter, Request
 from pydantic import Field
 from starlette.responses import JSONResponse, StreamingResponse
+from starlette.types import Receive, Scope, Send
 
 from gatehouse.api.errors import APIError
 from gatehouse.api.input import StrictRequest, parse_json
@@ -12,7 +15,7 @@ from gatehouse.api.multipart import upload_file
 from gatehouse.api.pagination import CursorScope, Position, make_page, page_inputs
 from gatehouse.api.serialization import json_response, utc_iso
 from gatehouse.attendees import service
-from gatehouse.db.transactions import transaction
+from gatehouse.db.transactions import read_snapshot, transaction
 from gatehouse.events.access import require_event_access
 from gatehouse.identity.auth import authenticate
 from gatehouse.identity.permissions import OrgAction
@@ -35,7 +38,7 @@ async def check_in(request: Request, orgId: str, eventId: str) -> JSONResponse:
     principal = await authenticate(request)
     pool = request.app.state.pool
     action = OrgAction.CHECK_IN
-    async with pool.connection() as connection:
+    async with read_snapshot(pool) as connection:
         await require_event_access(connection, orgId, principal.user_id, action, event_id=eventId)
     data = await parse_json(request, CheckInInput)
     async with transaction(pool) as connection:
@@ -68,7 +71,7 @@ async def import_attendees(request: Request, orgId: str, eventId: str) -> JSONRe
     principal = await authenticate(request)
     pool = request.app.state.pool
     action = OrgAction.IMPORT_CSV
-    async with pool.connection() as connection:
+    async with read_snapshot(pool) as connection:
         await require_event_access(connection, orgId, principal.user_id, action, event_id=eventId)
     file = await upload_file(request, max_bytes=service.CSV_BYTES)
     rows, errors = service.parse_csv(file)
@@ -84,11 +87,35 @@ async def import_attendees(request: Request, orgId: str, eventId: str) -> JSONRe
 @router.get("/attendees.csv")
 async def export_attendees(request: Request, orgId: str, eventId: str) -> StreamingResponse:
     principal = await authenticate(request)
-    pool = request.app.state.pool
-    async with pool.connection() as connection:
-        await require_event_access(connection, orgId, principal.user_id, OrgAction.EXPORT_CSV, event_id=eventId)
-    return StreamingResponse(service.export_csv(pool, eventId), media_type="text/csv", headers={
-        "Cache-Control": "no-store",
-        "Content-Disposition": 'attachment; filename="attendees.csv"',
-        "X-Content-Type-Options": "nosniff",
-    })
+    return AttendeeExport(request, orgId, eventId, principal.user_id)
+
+
+class AttendeeExport(StreamingResponse):
+    def __init__(self, request: Request, org_id: str, event_id: str, actor_id: str) -> None:
+        super().__init__((), media_type="text/csv", headers={
+            "Cache-Control": "no-store",
+            "Content-Disposition": 'attachment; filename="attendees.csv"',
+            "X-Content-Type-Options": "nosniff",
+        })
+        self.state = request.app.state
+        self.org_id = org_id
+        self.event_id = event_id
+        self.actor_id = actor_id
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        # Keep authorization and cursor reads in one snapshot. Enter inside the ASGI
+        # response so the connection is returned even if the client disconnects.
+        async with read_snapshot(self.state.pool) as connection:
+            await require_event_access(connection, self.org_id, self.actor_id, OrgAction.EXPORT_CSV,
+                                       event_id=self.event_id)
+            slots = self.state.attendee_exports
+            try:
+                slots.acquire_nowait()
+            except WouldBlock:
+                raise APIError("service_unavailable", "Attendee exports are temporarily busy.") from None
+            try:
+                async with aclosing(service.export_csv(connection, self.event_id)) as rows:
+                    self.body_iterator = rows
+                    await super().__call__(scope, receive, send)
+            finally:
+                slots.release()

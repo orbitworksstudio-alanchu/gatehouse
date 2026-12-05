@@ -11,7 +11,7 @@ from starlette.responses import JSONResponse, Response
 from gatehouse.api.errors import APIError
 from gatehouse.api.multipart import upload_file
 from gatehouse.api.serialization import json_response
-from gatehouse.db.transactions import transaction
+from gatehouse.db.transactions import read_snapshot, transaction
 from gatehouse.events.access import require_event_access
 from gatehouse.identity.auth import authenticate
 from gatehouse.identity.permissions import OrgAction, not_found
@@ -51,7 +51,7 @@ async def put_cover(request: Request, orgId: str, eventId: str) -> JSONResponse:
     principal = await authenticate(request)
     pool = request.app.state.pool
     action = OrgAction.UPLOAD_COVERS
-    async with pool.connection() as connection:
+    async with read_snapshot(pool) as connection:
         await require_event_access(connection, orgId, principal.user_id, action, event_id=eventId)
     file = await upload_file(request, max_bytes=COVER_BYTES)
     media_type = await to_thread.run_sync(cover_media_type, file, limiter=request.app.state.cover_decoders)

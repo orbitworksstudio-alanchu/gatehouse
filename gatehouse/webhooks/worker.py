@@ -105,6 +105,8 @@ async def claim_due(pool: AsyncConnectionPool, box: SecretBox, base: float, limi
 
 async def finish(pool: AsyncConnectionPool, claim: Claim, result: delivery.AttemptResult, base: float) -> None:
     async with transaction(pool) as connection:
+        # Recovery acquires the delivery before its attempt. Use the same order here.
+        await connection.execute("SELECT id FROM webhook_deliveries WHERE id = %s FOR UPDATE", (claim.delivery_id,))
         await connection.execute("""
             UPDATE webhook_attempts SET status_code = %s, outcome = %s, error = %s, completed_at = clock_timestamp()
             WHERE id = %s AND outcome = 'in_progress'

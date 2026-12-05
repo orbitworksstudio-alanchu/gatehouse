@@ -11,7 +11,7 @@ from gatehouse.api.errors import APIError
 from gatehouse.api.input import decode_json, parse_json, read_body, require_json_media_type, validate_fields
 from gatehouse.api.pagination import CursorScope, Position, make_page, page_inputs
 from gatehouse.api.serialization import json_response
-from gatehouse.db.transactions import transaction
+from gatehouse.db.transactions import read_snapshot, transaction
 from gatehouse.identity import auth, organizations as orgs
 from gatehouse.identity.models import (
     AddMemberInput, CreateOrgInput, LoginInput, RegisterInput, RoleInput,
@@ -34,7 +34,7 @@ async def _membership_write(
     request: Request, actor_id: str, org_id: str, target_id: str | None = None,
 ) -> AsyncIterator[tuple]:
     pool = request.app.state.pool
-    async with pool.connection() as connection:
+    async with read_snapshot(pool) as connection:
         org = await orgs.require_org_access(connection, org_id, actor_id)
         await orgs.require_manager(connection, org, target_id)
     body = await read_body(request, max_bytes=BODY_LIMIT)

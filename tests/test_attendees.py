@@ -12,6 +12,7 @@ from io import BytesIO, StringIO
 import pytest
 from PIL import Image
 
+from gatehouse.attendees import routes as attendee_routes
 from gatehouse.attendees.service import CSV_BYTES
 from gatehouse.db.transactions import transaction
 from gatehouse.events.covers import COVER_BYTES
@@ -284,6 +285,36 @@ async def test_csv_export_all_statuses_quoting_and_formula_escaping(shop):
     assert empty.status_code == 200 and empty.content == b"ticket_id,email,name,ticket_type,status,checked_in_at\r\n"
     assert_error(await client.get(path + "/attendees.csv", headers=headers(buyer)), 404, "not_found")
     await reconcile(pool, event)
+
+
+async def test_csv_export_uses_the_authorization_snapshot(shop, monkeypatch):
+    client, _, owner, _ = shop
+    path, _, _ = await fixture_event(shop, {})
+    authorized = asyncio.Event()
+    resume = asyncio.Event()
+    original = attendee_routes.require_event_access
+
+    async def pause_export(connection, org_id, actor_id, action, **kwargs):
+        result = await original(connection, org_id, actor_id, action, **kwargs)
+        if action == attendee_routes.OrgAction.EXPORT_CSV:
+            authorized.set()
+            await resume.wait()
+        return result
+
+    monkeypatch.setattr(attendee_routes, "require_event_access", pause_export)
+    async with asyncio.timeout(5), asyncio.TaskGroup() as requests:
+        export = requests.create_task(client.get(path + "/attendees.csv", headers=headers(owner)))
+        await authorized.wait()
+        try:
+            imported = await upload_csv(client, path, owner, csv_file(("later@example.test", "Later", "General")))
+            assert imported.json()["imported"] == 1
+        finally:
+            resume.set()
+    first = export.result()
+    assert first.status_code == 200
+    assert len(list(csv.reader(StringIO(first.text)))) == 1
+    current = await client.get(path + "/attendees.csv", headers=headers(owner))
+    assert "later@example.test" in current.text
 
 
 async def test_cover_bytes_validation_replacement_and_visibility(shop):

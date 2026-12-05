@@ -11,12 +11,18 @@ import ipaddress
 import re
 import socket
 from collections.abc import Iterable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from threading import BoundedSemaphore
 
 IPAddress = ipaddress.IPv4Address | ipaddress.IPv6Address
 
 MAX_URL_LENGTH = 2048
 DNS_TIMEOUT_SECONDS = 2.0
+DNS_WORKERS = 16
+_dns_slots = BoundedSemaphore(DNS_WORKERS)
+_dns_executor = ThreadPoolExecutor(max_workers=DNS_WORKERS, thread_name_prefix="gatehouse-dns")
+NO_ADDRESS_ERRORS = frozenset({socket.EAI_NONAME, getattr(socket, "EAI_NODATA", socket.EAI_NONAME)})
 DEFAULT_PORTS = {"http": 80, "https": 443}
 
 URL_PATTERN = re.compile(
@@ -117,7 +123,7 @@ def forbidden_address(address: IPAddress) -> bool:
             return forbidden_address(address.ipv4_mapped)
         if any(address in network for network in TRANSLATED_V6):
             return True
-        if address.scope_id is not None:
+        if address.is_site_local or address.scope_id is not None:
             return True
     return (
         address in METADATA_ADDRESSES or not address.is_global or address.is_private
@@ -133,13 +139,29 @@ def allowlisted(destination: Destination, allowed_hosts: Iterable[str]) -> bool:
 
 async def resolve(host: str, port: int) -> list[str]:
     """System DNS lookup. Tests replace this function to control answers."""
-    loop = asyncio.get_running_loop()
-    answers = await loop.getaddrinfo(host, port, type=socket.SOCK_STREAM, proto=socket.IPPROTO_TCP)
+    slots = _dns_slots
+    if not slots.acquire(blocking=False):
+        raise ResolutionUnavailable
+    try:
+        work = _dns_executor.submit(socket.getaddrinfo, host, port, 0, socket.SOCK_STREAM, socket.IPPROTO_TCP)
+    except BaseException:
+        slots.release()
+        raise
+    # Timing out the caller cannot stop an active libc lookup. Keep its slot until it exits.
+    work.add_done_callback(lambda _: slots.release())
+    result = asyncio.wrap_future(work)
+    # A timed-out caller may never observe the eventual lookup exception.
+    result.add_done_callback(asyncio.Future.exception)
+    answers = await asyncio.shield(result)
     return [answer[4][0] for answer in answers]
 
 
 class ResolutionFailed(Exception):
     pass
+
+
+class ResolutionUnavailable(ResolutionFailed):
+    """The resolver could not determine whether the host has an address."""
 
 
 async def addresses_for(destination: Destination) -> list[IPAddress]:
@@ -149,8 +171,12 @@ async def addresses_for(destination: Destination) -> list[IPAddress]:
     try:
         async with asyncio.timeout(DNS_TIMEOUT_SECONDS):
             raw = await resolve(destination.host, destination.port)
+    except socket.gaierror as error:
+        if error.errno in NO_ADDRESS_ERRORS:
+            raise ResolutionFailed from error
+        raise ResolutionUnavailable from error
     except (OSError, TimeoutError, UnicodeError) as error:
-        raise ResolutionFailed from error
+        raise ResolutionUnavailable from error
     addresses: list[IPAddress] = []
     for value in raw:
         try:
@@ -184,5 +210,7 @@ async def check_registration(destination: Destination, allowed_hosts: Iterable[s
     """
     try:
         await validated_addresses(destination, allowed_hosts)
+    except ResolutionUnavailable:
+        raise
     except ResolutionFailed:
         return

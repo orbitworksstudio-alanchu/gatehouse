@@ -6,7 +6,7 @@ from starlette.responses import JSONResponse, Response
 from gatehouse.api.errors import APIError
 from gatehouse.api.input import read_body
 from gatehouse.api.serialization import json_response
-from gatehouse.db.transactions import transaction
+from gatehouse.db.transactions import read_snapshot, transaction
 from gatehouse.events.routes import require_empty_body
 from gatehouse.events.store import lock_event_for_write, require_event, require_ticket_type
 from gatehouse.identity.auth import authenticate
@@ -20,7 +20,7 @@ PATH = "/events/{eventId}/ticket-types/{ttId}/waitlist"
 
 async def visible_ticket_type(request: Request, event_id: str, ticket_type_id: str):
     principal = await authenticate(request)
-    async with request.app.state.pool.connection() as connection:
+    async with read_snapshot(request.app.state.pool) as connection:
         event = await require_event(connection, event_id, published_only=True)
         await require_ticket_type(connection, event_id, ticket_type_id)
     require_empty_body(request, await read_body(request, max_bytes=16 * 1024), "Waitlist routes accept no body.")

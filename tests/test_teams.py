@@ -6,6 +6,7 @@ from dataclasses import dataclass
 
 import pytest
 
+from gatehouse.orders import routes as order_routes
 from test_attendees import attendees, csv_file, image_bytes, scan, upload_cover, upload_csv
 from test_events import new_event, new_ticket, publish
 from test_finance import bought, finance_reconcile, ledger, refund
@@ -412,6 +413,33 @@ async def test_reparenting_and_cursor_reuse_apply_current_scope(world):
     sports = world.users["sports"]
     assert (await leave(client, org, owner, world.teams["S"], sports)).status_code == 204
     assert len(await pages(client, url, sports)) == 6
+
+
+async def test_order_action_keeps_visibility_during_concurrent_membership_removal(world, monkeypatch):
+    client, org, owner = world.client, world.org, world.owner
+    buyer, staff = world.users["buyer"], world.users["sports"]
+    order = created(await create(client, world.events["M"], buyer, line(world.tickets["M"])))["order"]
+    role_read, resume = asyncio.Event(), asyncio.Event()
+    original = order_routes.organization_role
+
+    async def pause_after_role(connection, org_id, actor_id):
+        role = await original(connection, org_id, actor_id)
+        if actor_id == staff["user"]["id"]:
+            role_read.set()
+            await resume.wait()
+        return role
+
+    monkeypatch.setattr(order_routes, "organization_role", pause_after_role)
+    async with asyncio.timeout(5), asyncio.TaskGroup() as requests:
+        payment = requests.create_task(pay(client, order, staff))
+        await role_read.wait()
+        try:
+            removed = await client.delete(f"/api/orgs/{org['id']}/members/{staff['user']['id']}", headers=headers(owner))
+            assert removed.status_code == 204
+        finally:
+            resume.set()
+    assert_error(payment.result(), 404, "not_found")
+    assert (await client.get(order_path(order), headers=headers(buyer))).json()["order"]["status"] == "pending"
 
 
 async def test_orders_buyers_refunds_and_scoped_ledger(world):

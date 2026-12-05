@@ -77,6 +77,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             waitlist.configure(config.order_hold_seconds)
             app.state.cursors = CursorCodec(config.cursor_key)
             app.state.cover_decoders = CapacityLimiter(2)
+            app.state.attendee_exports = CapacityLimiter(2)
             passwords = PasswordWork()
             await passwords.initialize()
             app.state.passwords = passwords

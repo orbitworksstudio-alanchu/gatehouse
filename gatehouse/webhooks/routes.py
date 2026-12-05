@@ -16,7 +16,7 @@ from gatehouse.api.errors import APIError
 from gatehouse.api.input import StrictRequest, parse_json
 from gatehouse.api.pagination import CursorScope, Position, make_page, page_inputs
 from gatehouse.api.serialization import json_response, utc_iso
-from gatehouse.db.transactions import transaction
+from gatehouse.db.transactions import read_snapshot, transaction
 from gatehouse.identity.auth import authenticate
 from gatehouse.identity.permissions import not_found
 from gatehouse.ids import ID_PATTERN, new_id
@@ -89,7 +89,7 @@ async def create_webhook(request: Request, orgId: str) -> JSONResponse:
     principal = await authenticate(request)
     pool = request.app.state.pool
     engine = request.app.state.webhooks
-    async with pool.connection() as connection:
+    async with read_snapshot(pool) as connection:
         await manager_scope(connection, orgId, principal.user_id)
     data = await parse_json(request, WebhookInput, max_bytes=BODY_LIMIT)
     events = data.event_types()
@@ -99,6 +99,8 @@ async def create_webhook(request: Request, orgId: str) -> JSONResponse:
         await destinations.check_registration(destination, engine.allowed_hosts)
     except destinations.InvalidDestination as error:
         raise APIError("validation_error", str(error)) from error
+    except destinations.ResolutionUnavailable as error:
+        raise APIError("service_unavailable", "Webhook DNS resolution is temporarily unavailable.") from error
     secret, webhook_id = new_secret(), new_id()
     async with transaction(pool) as connection:
         # The organization guard serializes this with team and membership writes; the insert
@@ -152,12 +154,17 @@ async def delete_webhook(request: Request, orgId: str, webhookId: str) -> Respon
             UPDATE webhook_subscriptions SET deleted_at = clock_timestamp(), secret_ciphertext = NULL
             WHERE id = %s AND deleted_at IS NULL
         """, (webhook["id"],))
-        # Queued and scheduled retries stop. An attempt already on the wire cannot be recalled;
-        # its result is recorded, but the delivery stays cancelled.
+        # Queued and scheduled retries stop. A claimed request may already be on the wire.
         await connection.execute("""
             UPDATE webhook_deliveries SET status = 'cancelled', lease_token = NULL, lease_until = NULL,
                 completed_at = clock_timestamp()
             WHERE subscription_id = %s AND status = 'pending'
+        """, (webhook["id"],))
+        # Deletion removes the lease, so recovery will never revisit these attempts. Record
+        # their unknown outcome here. A committed result is preserved, and late finishes are ignored.
+        await connection.execute("""
+            UPDATE webhook_attempts SET outcome = 'failed', error = 'interrupted', completed_at = clock_timestamp()
+            WHERE subscription_id = %s AND outcome = 'in_progress'
         """, (webhook["id"],))
     return Response(status_code=204, headers={"Cache-Control": "no-store"})
 

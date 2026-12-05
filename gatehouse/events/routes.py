@@ -10,7 +10,7 @@ from gatehouse.api.errors import APIError
 from gatehouse.api.input import DEFAULT_BODY_BYTES, decode_json, read_body, require_json_media_type
 from gatehouse.api.pagination import CursorScope, Position, make_page, page_inputs
 from gatehouse.api.serialization import json_response
-from gatehouse.db.transactions import transaction
+from gatehouse.db.transactions import read_snapshot, transaction
 from gatehouse.events import models, store
 from gatehouse.events.access import event_access
 from gatehouse.identity.auth import authenticate
@@ -30,7 +30,7 @@ async def event_write(
 ) -> AsyncIterator[tuple]:
     principal = await authenticate(request)
     pool = request.app.state.pool
-    async with pool.connection() as connection:
+    async with read_snapshot(pool) as connection:
         await event_access(connection, org_id, principal.user_id, action,
                            event_id=event_id, ticket_type_id=ticket_type_id)
     body = await read_body(request, max_bytes=DEFAULT_BODY_BYTES)

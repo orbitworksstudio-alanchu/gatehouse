@@ -9,14 +9,13 @@ from unicodedata import category, normalize
 
 from psycopg import AsyncConnection, sql
 from psycopg.rows import dict_row
-from psycopg_pool import AsyncConnectionPool
 from pydantic import ValidationError
 
 from gatehouse.api.errors import APIError
 from gatehouse.api.pagination import Position
 from gatehouse.api.serialization import utc_iso
 from gatehouse.db.outbox import enqueue
-from gatehouse.db.transactions import require_transaction, transaction
+from gatehouse.db.transactions import require_transaction
 from gatehouse.events.store import require_active_event, ticket_types_by_id
 from gatehouse.identity.models import email_adapter, validate_name
 from gatehouse.identity.permissions import not_found
@@ -160,25 +159,25 @@ def spreadsheet_text(value: str) -> str:
     return value
 
 
-async def export_csv(pool: AsyncConnectionPool, event_id: str) -> AsyncIterator[str]:
+async def export_csv(connection: AsyncConnection, event_id: str) -> AsyncIterator[str]:
+    require_transaction(connection)
     buffer = StringIO(newline="")
     writer = csv.writer(buffer)
-    async with transaction(pool) as connection:
-        async with connection.cursor("attendee_export") as cursor:
-            await cursor.execute("""
-                SELECT t.id, t.holder_email, t.holder_name, tt.name, t.status, t.checked_in_at
-                FROM tickets t JOIN ticket_types tt ON (tt.id, tt.event_id) = (t.ticket_type_id, t.event_id)
-                WHERE t.event_id = %s ORDER BY t.created_at, t.id
-            """, (event_id,))
-            writer.writerow(EXPORT_HEADER)
-            while rows := await cursor.fetchmany(32):
-                for ticket_id, email, name, ticket_type, status, checked_in_at in rows:
-                    writer.writerow((ticket_id, spreadsheet_text(email), spreadsheet_text(name),
-                                     spreadsheet_text(ticket_type), status,
-                                     utc_iso(checked_in_at) if checked_in_at is not None else ""))
-                    if buffer.tell() >= 64 * 1024:
-                        yield buffer.getvalue()
-                        buffer.seek(0)
-                        buffer.truncate()
-            if buffer.tell():
-                yield buffer.getvalue()
+    async with connection.cursor("attendee_export") as cursor:
+        await cursor.execute("""
+            SELECT t.id, t.holder_email, t.holder_name, tt.name, t.status, t.checked_in_at
+            FROM tickets t JOIN ticket_types tt ON (tt.id, tt.event_id) = (t.ticket_type_id, t.event_id)
+            WHERE t.event_id = %s ORDER BY t.created_at, t.id
+        """, (event_id,))
+        writer.writerow(EXPORT_HEADER)
+        while rows := await cursor.fetchmany(32):
+            for ticket_id, email, name, ticket_type, status, checked_in_at in rows:
+                writer.writerow((ticket_id, spreadsheet_text(email), spreadsheet_text(name),
+                                 spreadsheet_text(ticket_type), status,
+                                 utc_iso(checked_in_at) if checked_in_at is not None else ""))
+                if buffer.tell() >= 64 * 1024:
+                    yield buffer.getvalue()
+                    buffer.seek(0)
+                    buffer.truncate()
+        if buffer.tell():
+            yield buffer.getvalue()

@@ -10,7 +10,7 @@ from gatehouse.api.input import StrictRequest, parse_json
 from gatehouse.api.pagination import CursorScope, Position, make_page, page_inputs
 from gatehouse.api.serialization import json_response
 from gatehouse.db.idempotency import require_key
-from gatehouse.db.transactions import transaction
+from gatehouse.db.transactions import read_snapshot, transaction
 from gatehouse.events import models as event_models
 from gatehouse.events.routes import event_write, require_empty_body
 from gatehouse.finance import service
@@ -48,7 +48,7 @@ async def tenant_order(connection, org_id: str, order_id: str, actor_id: str, *,
 async def refund_order(request: Request, orgId: str, orderId: str) -> JSONResponse:
     principal = await authenticate(request)
     pool = request.app.state.pool
-    async with pool.connection() as connection:
+    async with read_snapshot(pool) as connection:
         order = await tenant_order(connection, orgId, orderId, principal.user_id)
     key = require_key(request)
     selection = (await parse_json(request, RefundInput)).selection()
