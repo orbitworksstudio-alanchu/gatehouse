@@ -15,7 +15,7 @@ from gatehouse.orders.expiry import database_now, expire_event_orders
 from gatehouse.orders.inventory import change_inventory, end_pending_order
 from gatehouse.orders.models import public_order
 from gatehouse.orders.pricing import order_amounts, price_line
-from gatehouse.orders.promos import applicable_promo, ticket_discount
+from gatehouse.orders.promos import applicable_promo, check_redemption, ticket_discount
 
 ORDER_OPERATION = "order.create"
 
@@ -50,13 +50,16 @@ async def create_order(
     quantities = {key: len(value) if isinstance(value, list) else value for key, value in requested.items()}
     if any(quantity > ticket_types[ticket_id]["max_per_order"] for ticket_id, quantity in quantities.items()):
         return APIError("max_per_order_exceeded", "A ticket type exceeds its per-order limit.")
-    if saved is not None:
-        return APIError("idempotency_conflict", "This key has already been used for another request.")
+    promo = None
     try:
         assigned, seats_available = await select_seats(connection, seats)
+        now = await database_now(connection)
+        if promo_code is not None:
+            promo = await applicable_promo(connection, event["id"], promo_code, set(quantities), now)
     except APIError as error:
         return error
-    now = await database_now(connection)
+    if saved is not None:
+        return APIError("idempotency_conflict", "This key has already been used for another request.")
     if any(not sales_open(event, ticket, now) for ticket in ticket_types.values()):
         return APIError("sales_closed", "Sales are closed for a requested ticket type.")
     if not seats_available:
@@ -67,10 +70,9 @@ async def create_order(
     ):
         return APIError("sold_out", "A requested ticket type has insufficient inventory.")
 
-    promo = None
-    if promo_code is not None:
+    if promo is not None:
         try:
-            promo = await applicable_promo(connection, event["id"], promo_code, buyer.user_id, set(quantities), now)
+            await check_redemption(connection, promo, buyer.user_id)
         except APIError as error:
             return error
 

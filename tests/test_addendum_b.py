@@ -252,6 +252,30 @@ async def test_invalid_promos_have_identical_errors(shop):
     assert await counts(pool, event) == {tt: (0, 0, 10), other_tt: (0, 0, 10)}
 
 
+async def test_invalid_promo_precedes_order_state_conflicts(shop):
+    client, pool, owner, _ = shop
+    first, second = await synthetic_buyers(pool, 2)
+    path, event, (ga, closed) = await fixture_event(
+        shop, {"price_cents": 50, "quantity": 1}, {"sales_start": "2039-01-01T00:00:00Z"},
+        published=False,
+    )
+    seat = (await seated_type(client, path, owner, "A1"))["id"]
+    event = await publish(client, path, owner)
+    created(await purchase(client, event, first, line(ga), seat_line(seat, "A1"), key="existing"))
+    for items, conflict in (
+        ((line(ga),), "sold_out"),
+        ((seat_line(seat, "A1"),), "seat_unavailable"),
+        ((line(closed),), "sales_closed"),
+    ):
+        assert_error(await purchase(client, event, second, *items, promo="MISSING"), 400, "invalid_promo_code")
+        assert_error(await purchase(client, event, second, *items), 409, conflict)
+    assert_error(await purchase(client, event, first, line(ga), promo="MISSING", key="existing"),
+                 400, "invalid_promo_code")
+    assert_error(await purchase(client, event, first, seat_line(seat, "A2"), key="existing"),
+                 400, "validation_error")
+    await reconcile(pool, event)
+
+
 async def test_promo_reservation_replay_release_and_refund(shop, pause_worker):
     client, pool, owner, org = shop
     a, b = await synthetic_buyers(pool, 2)

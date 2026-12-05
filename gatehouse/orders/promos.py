@@ -21,9 +21,9 @@ SELECT_PROMO = """
 
 
 async def applicable_promo(
-    connection: AsyncConnection, event_id: str, code: str, user_id: str, ticket_ids: set[str], now: datetime,
+    connection: AsyncConnection, event_id: str, code: str, ticket_ids: set[str], now: datetime,
 ) -> dict:
-    """Call under the event lock after expiry. The same lock protects limits and PATCH."""
+    """Validate the code under the event lock before checking state conflicts."""
     invalid = APIError("invalid_promo_code", "This promo code is not valid for this order.")
     if not re.fullmatch(CODE_PATTERN, code):
         raise invalid
@@ -36,6 +36,11 @@ async def applicable_promo(
         promo["ticket_type_ids"] and ticket_ids.isdisjoint(promo["ticket_type_ids"])
     ):
         raise invalid
+    return promo
+
+
+async def check_redemption(connection: AsyncConnection, promo: dict, user_id: str) -> None:
+    """Check usage under the same event lock after expiry releases old holds."""
     result = await connection.execute("""
         SELECT 1 FROM promo_redemptions WHERE promo_id = %s AND user_id = %s
     """, (promo["id"], user_id))
@@ -43,7 +48,6 @@ async def applicable_promo(
         raise APIError("promo_code_already_used", "You have already used this promo code.")
     if promo["max_redemptions"] is not None and promo["redemptions"] >= promo["max_redemptions"]:
         raise APIError("promo_code_exhausted", "This promo code has reached its redemption limit.")
-    return promo
 
 
 def ticket_discount(promo: dict | None, ticket_type: dict) -> int:
