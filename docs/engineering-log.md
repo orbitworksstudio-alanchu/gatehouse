@@ -478,3 +478,32 @@ A fresh `git clone` of `105750d` was started in the isolated project `gatehouse-
 - The probe ran from the macOS host through Colima port forwarding, so its latencies include that forwarding.
 - Results come from one arm64 VM shared with other host activity.
 - Under real overload, `503 service_unavailable` remains the bounded answer. That code is outside the spec's published error list.
+
+## A13 — Addendum B
+
+Local and live private `main` started at `ee5a788`. Its parent `105750d` was the A12.1 implementation candidate. The only change between them was the Docker verification note. The preserved A12.1 log recorded 324 passing tests. Codex (`gpt-6.2-sol`, high effort) was the sole writer on the local `a13-addendum-b` branch.
+
+Migrations 0009–0012 add immutable pricing, promo redemption reservations, reserved-seat inventory and transfer counts. Purchases and waitlist promotions share the pricing calculator and existing inventory transaction. Transfers use the event lock and defer outbox recipient capture through the existing webhook trigger. [D21–D23](../DECISIONS.md#d21--addendum-b-pricing-and-refund-history) record the interpretations for prior refunds, zero-total seated waitlists and visibility of rotated codes.
+
+The upgrade used a clean `ee5a788` build and synthetic HTTP records on isolated PostgreSQL volumes. On the candidate and after a database and API restart, a paid order creation replay, free order creation replay and refund replay were byte-identical to their pre-upgrade responses. Order and ticket values backfilled from their originals. Ledger entries and relationships persisted and the updated summary reconciled.
+
+The clean clone at `181d01e` ran exact `docker compose up` using Docker 29.5.2 and Compose 5.8.1 in the arm64 Colima VM. With cached base layers, health on port 8080 returned HTTP 200 in 13.724 seconds. The smoke verified all six added endpoints and persistence of a transferred ticket, sold seat, promo redemption and ledger totals after restarting both services. Runtime inspection counted 56 functional routes plus health. This candidate was verified in the arm64 VM.
+
+The full clean-clone regression passed **342 of 342** PostgreSQL-backed cases in 263.10 seconds. All 18 Addendum B cases passed. Exact-shape assertions for inherited endpoints were updated for Addendum B fields, ticket visibility and the CSV header. The final suite retained all 324 inherited cases.
+
+- Under concurrent promo requests, 4 of 50 different buyers reserved the four available redemptions. In the separate 20-request same-user test, exactly one request reserved the code.
+- Under 50 overlapping two-seat requests, exactly one order acquired both seats. The other 49 returned `seat_unavailable` without holding either seat. Expiry returned both seats.
+- PostgreSQL lock barriers verified both winners in transfer versus check-in and transfer versus refund, and exactly one winner in two concurrent transfers. A signed transfer webhook reached only the eligible subscription.
+- The combined order used a reserved seat, promo, fee and half-up tax rounding. It went through payment, transfer, refund, FIFO seat promotion, payment of the promoted order and event cancellation. The ledger reconciled to 1,562 cents gross, 1,548 refunded and 14 retained fees.
+
+The final benchmark ran the published 50-client workload on `181d01e` after the regression suite finished. The fixture contained 100 events, 11,715 tickets and 5,410 ledger entries. Each route had 250 warm-ups and 2,000 timed requests. All 14,000 timed requests returned the expected status, all persisted invariant checks returned zero violations and the ledger API matched SQL reconciliation.
+
+| Route | p95 (ms) | Unexpected |
+| --- | ---: | ---: |
+| Public event list | 71.78 | 0 |
+| Public event detail | 328.34 | 0 |
+| Order detail | 191.35 | 0 |
+| Organization order list | 361.91 | 0 |
+| Attendee list | 336.10 | 0 |
+| Ledger | 333.82 | 0 |
+| Order creation | 381.18 | 0 |
